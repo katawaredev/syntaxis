@@ -6,14 +6,14 @@ const ARCHIVE_SCRIPT: Asset = asset!("/assets/browser-archive.bundle.js");
 const GIT_SCRIPT: Asset = asset!("/assets/browser-git.bundle.js");
 const TERMINAL_SCRIPT: Asset = asset!("/assets/browser-terminal.bundle.js");
 const AI_SCRIPT: Asset = asset!("/assets/browser-ai.bundle.js");
-const WASMER_ASSETS: Asset = asset!("/assets/browser-wasmer-sdk", AssetOptions::folder());
+const UNKERNEL_ASSETS: Asset = asset!("/assets/browser-unkernel-sdk", AssetOptions::folder());
 const BRIDGE_VERSION: u32 = 1;
 
 #[derive(Clone, Copy)]
 pub(super) enum BrowserBridge {
     Archive,
     Git,
-    Terminal,
+    Kernel,
     Ai,
 }
 
@@ -22,7 +22,7 @@ impl BrowserBridge {
         match self {
             Self::Archive => "SyntaxisBrowserArchive",
             Self::Git => "SyntaxisBrowserGit",
-            Self::Terminal => "SyntaxisBrowserBash",
+            Self::Kernel => "SyntaxisBrowserKernel",
             Self::Ai => "SyntaxisBrowserAi",
         }
     }
@@ -31,7 +31,7 @@ impl BrowserBridge {
         match self {
             Self::Archive => ARCHIVE_SCRIPT,
             Self::Git => GIT_SCRIPT,
-            Self::Terminal => TERMINAL_SCRIPT,
+            Self::Kernel => TERMINAL_SCRIPT,
             Self::Ai => AI_SCRIPT,
         }
     }
@@ -49,14 +49,14 @@ pub(super) async fn ensure_bridge(bridge: BrowserBridge) -> Result<(), String> {
         serde_json::to_string(bridge.global_name()).map_err(|error| error.to_string())?;
     let script_url =
         serde_json::to_string(&bridge.script().to_string()).map_err(|error| error.to_string())?;
-    let wasmer_assets =
-        serde_json::to_string(&WASMER_ASSETS.to_string()).map_err(|error| error.to_string())?;
+    let unkernel_assets =
+        serde_json::to_string(&UNKERNEL_ASSETS.to_string()).map_err(|error| error.to_string())?;
     let mut eval = document::eval(&format!(
         r#"
         const globalName = {global_name};
         const scriptUrl = {script_url};
         const version = {BRIDGE_VERSION};
-        if (globalName === "SyntaxisBrowserBash") globalThis.SyntaxisWasmerAssets = {wasmer_assets};
+        if (globalName === "SyntaxisBrowserKernel") globalThis.SyntaxisUnkernelAssets = {unkernel_assets};
         const ready = () => globalThis[globalName]?.version === version;
         const loadKey = `__syntaxisBridgeLoad:${{globalName}}`;
         try {{

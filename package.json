@@ -7,6 +7,7 @@
     "build:browser-archive": "node scripts/build-browser-archive.mjs",
     "build:browser-git": "node scripts/build-browser-git.mjs",
     "build:browser-terminal": "node scripts/build-browser-terminal.mjs",
+    "build:browser-legacy-terminal": "node scripts/build-browser-legacy-terminal.mjs",
     "build:terminal": "node scripts/build-terminal.mjs",
     "bundle:report": "bun scripts/report-bundle-sizes.mjs",
     "format:web": "oxfmt --write \"*.{js,mjs,cjs,css,json,jsonc}\" \"**/*.{js,mjs,cjs,css,json,jsonc}\"",
@@ -21,6 +22,7 @@
     "autoresearch:compare": "bun autoresearch/compare.mjs",
     "autoresearch:browser-smoke": "bun autoresearch/browser-smoke.mjs",
     "autoresearch:wasmer-smoke": "bun autoresearch/wasmer-smoke.mjs",
+    "autoresearch:unkernel-smoke": "node autoresearch/unkernel-smoke.mjs",
     "autoresearch:browser-smoke:dist": "BROWSER_DIST=target/dx/syntaxis-browser/debug/web/public bun autoresearch/browser-smoke.mjs",
     "autoresearch:recent-projects": "bun autoresearch/recent-projects.mjs",
     "autoresearch:test": "bun test autoresearch/*.test.js",
@@ -48,11 +50,13 @@
     "esbuild": "^0.28.2",
     "fflate": "^0.8.3",
     "isomorphic-git": "1.44.12",
-    "just-bash": "3.6.0"
+    "just-bash": "3.6.0",
+    "unkernel": "0.3.0-261130-3ef745b"
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "1.5.2",
     "@lhci/cli": "0.16.0",
+    "@mercuryworkshop/wisp-js": "0.4.1",
     "oxfmt": "^0.78.0",
     "oxlint": "^1.93.0",
     "puppeteer-core": "^25.17.0"

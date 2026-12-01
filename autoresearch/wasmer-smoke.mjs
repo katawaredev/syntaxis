@@ -19,7 +19,7 @@ const server = createServer(async (request, response) => {
   if (request.url === "/") {
     response.writeHead(200, { ...headers, "content-type": "text/html" });
     response.end(
-      '<!doctype html><title>Wasmer smoke</title><script src="/browser-terminal.bundle.js"></script>',
+      '<!doctype html><title>Wasmer smoke</title><script src="/browser-legacy-terminal.bundle.js"></script>',
     );
     return;
   }

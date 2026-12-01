@@ -538,7 +538,7 @@ impl AiConversationPort for BrowserAiAdapter {
         drop(state);
         abort_ai_request(conversation_id)?;
         if cancel_bash {
-            let _ = syntaxis_terminal_browser::cancel();
+            crate::kernel::cancel();
         }
         Ok(())
     }
@@ -845,7 +845,7 @@ impl Drop for BrowserAiEventStream {
             let _ = abort_ai_request(&self.conversation_id);
             let mut state = self.adapter.lock();
             if state.active_bash.as_deref() == Some(self.conversation_id.as_str()) {
-                let _ = syntaxis_terminal_browser::cancel();
+                crate::kernel::cancel();
                 state.active_bash = None;
             }
         }

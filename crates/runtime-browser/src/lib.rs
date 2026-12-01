@@ -15,9 +15,17 @@ mod files;
 #[cfg(target_arch = "wasm32")]
 mod git;
 #[cfg(target_arch = "wasm32")]
+mod kernel;
+#[cfg(target_arch = "wasm32")]
+mod language_services;
+#[cfg(target_arch = "wasm32")]
 mod preview;
 #[cfg(target_arch = "wasm32")]
 mod terminal;
+#[cfg(target_arch = "wasm32")]
+mod terminal_renderer;
+#[cfg(target_arch = "wasm32")]
+mod terminal_transport;
 #[cfg(target_arch = "wasm32")]
 mod transfer;
 #[cfg(target_arch = "wasm32")]
@@ -78,6 +86,9 @@ pub fn services() -> AppServices {
             .with_runtime_status(Rc::new(BrowserWorkspaceCatalog))
             .with_files(
                 FilesPorts::new(files, search, session)
+                    .with_language_services(Rc::new(language_services::BrowserLanguageServices {
+                        events: workspace_events.clone(),
+                    }))
                     .with_clipboard(Rc::new(BrowserFilesClipboard))
                     .with_image_preview(Rc::new(BrowserImagePreview))
                     .with_transfer(transfer.clone())
@@ -86,6 +97,8 @@ pub fn services() -> AppServices {
             .with_terminal(
                 TerminalPorts::default()
                     .with_commands(terminal.clone())
+                    .with_transport(terminal.clone())
+                    .with_renderer(Rc::new(terminal_renderer::BrowserTerminalRenderer))
                     .with_command_runner(terminal),
             )
             .with_git(

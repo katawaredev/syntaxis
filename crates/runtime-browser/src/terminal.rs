@@ -1,46 +1,49 @@
 use std::collections::HashSet;
 
 use async_trait::async_trait;
-use syntaxis_app_contracts::{
-    AppError, AppErrorCode, ChangeOrigin, ErrorSource, RetryAdvice, WorkspaceEventBus,
-};
+use serde::Deserialize;
+use syntaxis_app_contracts::{AppError, AppErrorCode, ErrorSource, RetryAdvice, WorkspaceEventBus};
 use syntaxis_module_terminal::{
     TerminalCommandResult, TerminalCommandRunnerPort, TerminalCommandsPort,
 };
 use syntaxis_terminal::{RunCommand, justfile_commands, makefile_commands, package_json_commands};
-use syntaxis_terminal_browser::{
-    WorkspaceChangeKind, bridge_ready, cancel, execute, wait_for_bridge,
-};
-use syntaxis_workspace::{
-    ChangeKind, EntryKind, RelativePath, WorkspaceChange, WorkspaceFiles, WorkspaceRecord,
-};
+use syntaxis_workspace::{EntryKind, RelativePath, WorkspaceFiles, WorkspaceRecord};
 use syntaxis_workspace_browser::OpfsWorkspaceFiles;
 
-use crate::bridge::{BrowserBridge, ensure_bridge};
+use crate::{
+    bridge::{BrowserBridge, ensure_bridge},
+    kernel,
+};
 
 const MAX_COMMAND_MANIFEST_BYTES: u64 = 512 * 1024;
 
 #[derive(Clone)]
 pub struct BrowserTerminalAdapter {
-    files: OpfsWorkspaceFiles,
-    events: WorkspaceEventBus,
+    pub(super) events: WorkspaceEventBus,
 }
 
 impl BrowserTerminalAdapter {
-    pub fn new(files: OpfsWorkspaceFiles, events: WorkspaceEventBus) -> Self {
-        Self { files, events }
+    pub fn new(_files: OpfsWorkspaceFiles, events: WorkspaceEventBus) -> Self {
+        Self { events }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CommandResult {
+    stdout: String,
+    stderr: String,
+    exit_code: i32,
 }
 
 #[async_trait(?Send)]
 impl TerminalCommandRunnerPort for BrowserTerminalAdapter {
     async fn ready(&self) -> Result<(), AppError> {
-        ensure_bridge(BrowserBridge::Terminal)
+        ensure_bridge(BrowserBridge::Kernel)
             .await
             .map_err(browser_terminal_unavailable)?;
-        wait_for_bridge()
-            .await
-            .map_err(browser_terminal_unavailable)
+        kernel::watch(self.events.clone());
+        Ok(())
     }
 
     async fn execute(
@@ -49,68 +52,29 @@ impl TerminalCommandRunnerPort for BrowserTerminalAdapter {
         command: &str,
     ) -> Result<TerminalCommandResult, AppError> {
         self.ready().await?;
-        let result = execute(&self.files, workspace, command)
-            .await
-            .map_err(browser_terminal_error)?;
-        let changes = result
-            .changes
-            .into_iter()
-            .map(|change| {
-                let path = RelativePath::try_from(change.path).map_err(|error| {
-                    AppError::new(
-                        AppErrorCode::InvalidInput,
-                        error.message,
-                        RetryAdvice::Never,
-                        ErrorSource::Terminal,
-                    )
-                })?;
-                let kind = match change.kind {
-                    WorkspaceChangeKind::Added => ChangeKind::Created,
-                    WorkspaceChangeKind::Modified => ChangeKind::Modified,
-                    WorkspaceChangeKind::Deleted => ChangeKind::Removed,
-                };
-                Ok(WorkspaceChange {
-                    workspace_id: workspace.id.clone(),
-                    path,
-                    kind,
-                })
-            })
-            .collect::<Result<Vec<_>, AppError>>()?;
-        if !changes.is_empty() {
-            let _ = self.events.publish_changes(
-                workspace.id.clone(),
-                None,
-                ChangeOrigin::Terminal,
-                changes.clone(),
-            );
-        }
+        let result: CommandResult = kernel::request("execute", (&workspace.id.0, command)).await?;
         Ok(TerminalCommandResult {
             stdout: result.stdout,
             stderr: result.stderr,
             exit_code: result.exit_code,
-            changes,
-            reconciliation_succeeded: result.reconciliation_succeeded,
+            changes: Vec::new(),
+            reconciliation_succeeded: true,
         })
     }
 
     fn cancel(&self) -> Result<(), AppError> {
-        if !bridge_ready() {
-            return Err(browser_terminal_unavailable(
-                "The browser command bridge is unavailable or incompatible.".to_owned(),
-            ));
-        }
-        cancel().map_err(browser_terminal_error)
+        kernel::cancel();
+        Ok(())
     }
 }
 
 #[async_trait(?Send)]
 impl TerminalCommandsPort for BrowserTerminalAdapter {
     async fn list(&self, workspace: &WorkspaceRecord) -> Result<Vec<RunCommand>, AppError> {
-        discover_commands(&self.files, workspace).await
+        discover_commands(&OpfsWorkspaceFiles, workspace).await
     }
-
     async fn refresh(&self, workspace: &WorkspaceRecord) -> Result<Vec<RunCommand>, AppError> {
-        discover_commands(&self.files, workspace).await
+        discover_commands(&OpfsWorkspaceFiles, workspace).await
     }
 }
 
@@ -127,9 +91,9 @@ async fn discover_commands(
         .map(|entry| entry.name.clone())
         .collect::<Vec<_>>();
     let mut commands = vec![RunCommand {
-        id: "browser:wasmer-help".to_owned(),
-        label: "Wasmer · browser tools and examples".to_owned(),
-        command: "wasmer help".to_owned(),
+        id: "browser:linux-status".to_owned(),
+        label: "Linux · system information".to_owned(),
+        command: "uname -a; df -h; command -v apk".to_owned(),
         custom: false,
     }];
     let mut seen = HashSet::new();
@@ -166,15 +130,6 @@ fn workspace_terminal_error(error: syntaxis_workspace::WorkspaceError) -> AppErr
     let mut error = AppError::from(error);
     error.source = ErrorSource::Terminal;
     error
-}
-
-fn browser_terminal_error(message: String) -> AppError {
-    AppError::new(
-        AppErrorCode::Internal,
-        message,
-        RetryAdvice::AfterUserAction,
-        ErrorSource::Terminal,
-    )
 }
 
 fn browser_terminal_unavailable(message: String) -> AppError {

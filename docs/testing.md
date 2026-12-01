@@ -10,7 +10,7 @@ upstream catalog snapshots, exact documentation prose or CSS class choices.
 | --- | --- |
 | Authored JavaScript, browser bridges, Pi compatibility, benchmark helpers | `bun run test:web` |
 | Browser AI loop/catalog | `bun test crates/runtime-browser/bridge-src/ai` |
-| Browser terminal/Wasmer adapter | `bun test crates/runtime-browser/bridge-src/terminal` |
+| Browser Linux and legacy Wasmer adapters | `bun test crates/runtime-browser/bridge-src/terminal` |
 | Browser Git against a local Git remote | `bun test crates/runtime-browser/bridge-src/git` |
 | Public Pi SDK and Node RPC startup | `bun test tests/pi-integration.test.js` |
 | Benchmark helpers only | `bun run autoresearch:test` |
@@ -42,7 +42,7 @@ The harness imports a ZIP into OPFS, traverses shared modules, checks editor,
 preview, terminal and Git behavior, and exercises mocked AI streams/cancellation.
 It fails on unexpected browser errors or browser-local requests to Syntaxis APIs.
 
-`bun run build:browser-terminal` followed by `bun run autoresearch:wasmer-smoke`
+`bun run build:browser-legacy-terminal` followed by `bun run autoresearch:wasmer-smoke`
 checks the real Wasmer SDK, worker assets, package cache, execution, bounds and
 missing-isolation fallback. It downloads packages; it does not prove editor/OPFS
 reconciliation or deployed headers. See [Wasmer maintenance](browser-wasmer.md#verification-and-maintenance).
@@ -71,6 +71,18 @@ For relevant changes, exercise Chromium and available Firefox/Safari builds:
   workaround; do not remove it merely to improve an audit score.
 
 Preserve runtime bounds: browser handles and keys stay inside their adapters,
-command/guest networking stays disabled, and filesystem mutations retain conflict
+guest networking stays disabled unless an explicit Wisp endpoint is configured, and filesystem mutations retain conflict
 checks and editor notifications. See [Architecture](architecture.md) and the
 [runtime guide](runtimes.md) before changing those contracts.
+
+## Unkernel acceptance
+
+`bun run build:browser-terminal` followed by `bun run autoresearch:unkernel-smoke`
+boots real Alpine in a Chromium worker under production isolation/CSP. It covers
+live OPFS reads/writes, Unicode, rename/delete, change events, executable modes,
+explicit link failure, interactive PTYs/reconnection, cancellation and guest disk
+persistence across reload. `UNKERNEL_NETWORK_SMOKE=1 bun run autoresearch:unkernel-smoke`
+adds a temporary loopback TLS Wisp relay, native Git/Node installation, commits,
+cloning Syntaxis into the shared workspace and a real JSON language-server handshake.
+Only this test's self-signed relay certificate bypasses browser verification.
+The harness uses network access and `openssl`; it does not send AI provider keys.

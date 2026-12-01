@@ -26,10 +26,12 @@
         "fflate": "^0.8.3",
         "isomorphic-git": "1.44.12",
         "just-bash": "3.6.0",
+        "unkernel": "0.3.0-261130-3ef745b",
       },
       "devDependencies": {
         "@earendil-works/pi-coding-agent": "1.5.2",
         "@lhci/cli": "0.16.0",
+        "@mercuryworkshop/wisp-js": "0.4.1",
         "oxfmt": "^0.78.0",
         "oxlint": "^1.93.0",
         "puppeteer-core": "^25.17.0",
@@ -1157,6 +1159,8 @@
     "undici": ["undici@8.12.3", "https://registry.npmjs.com/undici/-/undici-8.12.3.tgz", {}, "sha512-+fdndUTwBP86cVjihTp21hZHo7d6oj1c/47XPA3lL8mM0XHs+C4EkcjmgRsFnFk2f/UONGDy9ItBItmXsLOQHw=="],
 
     "undici-types": ["undici-types@8.9.0", "https://registry.npmjs.com/undici-types/-/undici-types-8.9.0.tgz", {}, "sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg=="],
+
+    "unkernel": ["unkernel@0.3.0-261130-3ef745b", "", { "bin": { "unkernel": "dist/cli.mjs" } }, "sha512-ukgZqrvkXCq6Z1vEx1c6lbxme8D87pvbTHEXZ9eAPqklg2GkoA6joi2IBydoV/2Z4MgYwPIJV8uOQY3FwDLIPA=="],
 
     "unpipe": ["unpipe@1.0.0", "https://registry.npmjs.com/unpipe/-/unpipe-1.0.0.tgz", {}, "sha512-pjy2bYhSsufwWlKwPc+l3cN7+wuJlK6uz0YdJEOlQDbl6jo/YlPi4mb8agUkVC8BF7V8NuzeyPNqRksA3hztKQ=="],
 

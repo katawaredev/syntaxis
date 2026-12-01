@@ -1,33 +1,42 @@
 #!/usr/bin/env node
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildWasmerAssets } from "./build-browser-wasmer.mjs";
+import { buildUnkernelAssets } from "./build-browser-unkernel.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const source = resolve(root, "crates/runtime-browser/bridge-src/terminal/bridge-source.js");
-const zlibShim = resolve(root, "crates/runtime-browser/bridge-src/terminal/zlib-shim.js");
 const outputDir = resolve(root, "crates/runtime-browser/assets");
 const destination = resolve(outputDir, "browser-terminal.bundle.js");
 const stamp = resolve(outputDir, "browser-terminal.bundle.stamp");
 const manifest = resolve(root, "package.json");
 const lockfile = resolve(root, "bun.lock");
 const script = fileURLToPath(import.meta.url);
-const wasmerSource = resolve(root, "crates/runtime-browser/bridge-src/terminal/wasmer-command.js");
 const cacheKey = createHash("sha256")
   .update("syntaxis-browser-terminal-v1\0")
   .update(readFileSync(script))
   .update(readFileSync(source))
-  .update(readFileSync(wasmerSource))
-  .update(readFileSync(resolve(root, "scripts/build-browser-wasmer.mjs")))
-  .update(readFileSync(zlibShim))
+  .update(
+    readFileSync(resolve(root, "crates/runtime-browser/bridge-src/terminal/unkernel-runtime.js")),
+  )
+  .update(readFileSync(resolve(root, "crates/runtime-browser/bridge-src/terminal/workspace-fs.js")))
+  .update(
+    readFileSync(resolve(root, "crates/runtime-browser/bridge-src/terminal/language-transport.js")),
+  )
+  .update(readFileSync(resolve(root, "scripts/build-browser-unkernel.mjs")))
   .update(readFileSync(manifest))
   .update(readFileSync(lockfile))
   .digest("hex");
 
-await buildWasmerAssets(root, cacheKey);
+await buildUnkernelAssets(root, cacheKey);
+execFileSync(process.execPath, [resolve(root, "scripts/build-terminal.mjs")], { stdio: "inherit" });
+cpSync(
+  resolve(root, "crates/runtime-remote/assets/terminal.bundle.js"),
+  resolve(outputDir, "browser-xterm.bundle.js"),
+);
 
 if (
   existsSync(destination) &&
@@ -50,12 +59,9 @@ const result = await esbuild.build({
   minify: true,
   sourcemap: false,
   logLevel: "info",
-  alias: {
-    "node:zlib": zlibShim,
-  },
 });
 
 if (result.errors.length > 0) process.exit(1);
 
 writeFileSync(stamp, `${cacheKey}\n`);
-console.log(`Built browser just-bash bundle (${cacheKey.slice(0, 12)})`);
+console.log(`Built browser Linux bridge (${cacheKey.slice(0, 12)})`);

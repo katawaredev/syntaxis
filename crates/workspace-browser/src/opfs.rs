@@ -178,6 +178,12 @@ fn set_active_root(directory: Option<FileSystemDirectoryHandle>) {
         &JsValue::from_str(ACTIVE_ROOT_PROPERTY),
         &value,
     );
+    if let (Some(window), Ok(event)) = (
+        web_sys::window(),
+        web_sys::Event::new("syntaxis-workspace-root-changed"),
+    ) {
+        let _ = window.dispatch_event(&event);
+    }
 }
 #[async_trait(?Send)]
 impl WorkspaceFiles for OpfsWorkspaceFiles {

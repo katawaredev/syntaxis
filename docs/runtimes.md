@@ -12,7 +12,8 @@ standalone browser runtime.
 | Adapter | `crates/runtime-remote` and host crates | `crates/runtime-browser` and browser crates |
 | Launch | `just serve-server` | `just serve-browser` |
 | Workspace | Ordinary server directories | Browser-private storage or an explicitly selected local directory |
-| Terminal | Native server processes | just-bash plus optional Wasmer WASI/WASIX tools, rooted at `/workspace`; guest network disabled |
+| Terminal | Native server processes | unkernel Linux PTYs and processes, live `/workspace` mount; networking opt-in |
+| Language servers | Native server processes | Installed guest processes over local stdio |
 | AI | Pi coding-agent process over RPC | Pi AI/agent-core browser libraries with workspace tools |
 | Provider login | Pi-managed API keys and supported OAuth/subscriptions | API keys held in app memory; no subscription/OAuth login |
 | AI state | Pi server sessions/configuration | Chats, credentials, preferences, defaults held in memory; reload clears them |
@@ -26,16 +27,13 @@ resources, persist with the workspace even though browser chat state does not.
 See [Browser AI](browser-ai.md) for exact paths, limits, model refresh behavior,
 and the distinction between Markdown guidance and executable capabilities.
 Browser file tools include ranged reads and atomic batches of exact edits.
-Pi's built-in MCP/codemode are server features. [Wasmer browser execution](browser-wasmer.md)
-adds optional language runtimes and packaged tools through the existing browser
-command port. Durable runs require a separate adapter; see [Pi maintenance](pi-maintenance.md).
-Pi's cache-warming control is server-only; the browser keeps its bounded
-foreground agent loop and refreshes workspace instructions through transcript sections.
-Both runtimes show Pi's recorded tool execution times when available. Server
-sessions restore them from disk; browser chats retain them only in app memory.
-Browser Wasmer aliases are declared in workspace `.syntaxis/wasmer.json` and
-persist/export with workspace files. `wasmer tools` discovers them without a
-download; `wasmer prepare` fills the package cache without guest execution.
+Pi's built-in MCP/codemode remain server features. [Unkernel browser execution](browser-unkernel.md)
+provides a persistent Linux guest for interactive terminals, installed tools and
+Pi's bounded `bash` calls. Language servers installed in that guest connect to the
+editor over local stdio; no Syntaxis server or network relay is needed for that
+connection. API keys and AI chats remain in app memory. Terminal processes end on
+reload, while workspace files and the guest disk persist separately. Both runtimes
+show Pi's recorded tool execution times when available.
 
 ## Rules for changes
 
@@ -132,11 +130,11 @@ enabled. Its build script provisions Rust/WASM and Dioxus CLI, builds the browse
 JavaScript bundles, and stages `apps/browser/dist`. See the
 [browser deployment instructions](../apps/browser/README.md#deploy-on-vercel).
 This deployment does not run the server app.
-Wasmer commands require cross-origin isolation: the browser Vercel configuration
+Unkernel requires JSPI and cross-origin isolation: the browser Vercel configuration
 sets COOP `same-origin` and COEP `require-corp`, and `serve-browser` enables the
-matching Dioxus policy. Other static hosts need equivalent headers. Ordinary
-shell commands remain available without isolation. SDK/package caches are
-origin-scoped browser data, separate from workspace files and in-memory AI keys.
+matching Dioxus policy. Other static hosts need equivalent headers. Missing support produces an explicit terminal error. Guest Linux disks are origin-scoped browser data, separate from workspace files and in-memory AI keys.
+Guest networking defaults off; `.syntaxis/unkernel.json` can explicitly select a Wisp
+relay. Static hosting remains sufficient for offline guest tools and direct browser AI.
 The Vercel build injects Web Analytics only into the browser deployment artifact
 when `VERCEL=1`; enable Web Analytics in that Vercel project's dashboard.
 Ordinary browser builds and the server app have no analytics integration.
