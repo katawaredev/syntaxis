@@ -145,7 +145,7 @@ pub(crate) const TEMPLATES: [TemplateDefinition; 30] = [
         ProjectTemplateIcon::Dioxus,
         TemplateCategory::Web,
         Some(
-            "mise x rust@stable cargo:dioxus-cli@0.7.10 -- dx new . --vcs none && mise use -y rust@stable cargo:dioxus-cli@0.7.10",
+            "mise x rust@stable cargo:dioxus-cli@0.7.11 -- dx new . --vcs none && mise use -y rust@stable cargo:dioxus-cli@0.7.11",
         ),
     ),
     template(
@@ -394,7 +394,7 @@ mod tests {
             definition(ProjectTemplate::Dioxus)
                 .command
                 .unwrap()
-                .contains("0.7.10")
+                .contains("0.7.11")
         );
         assert!(
             definition(ProjectTemplate::VitePlus)

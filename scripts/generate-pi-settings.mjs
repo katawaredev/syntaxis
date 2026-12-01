@@ -39,13 +39,16 @@ const exposed = [
   ["Model & thinking", "defaultModel"],
   ["Model & thinking", "defaultThinkingLevel", "select:off|minimal|low|medium|high|xhigh|max"],
   ["Model & thinking", "cacheWarming", "select:off|streaming|idle"],
+  ["Notices", "notices.cacheMisses"],
+  ["Notices", "notices.cacheWarming"],
+  ["Notices", "notices.compactionCosts"],
+  ["Notices", "notices.reasoningDrops"],
   ["Conversation", "compaction.enabled"],
   ["Reliability", "retry.enabled"],
   ["Message delivery", "steeringMode", "select:one-at-a-time|all"],
   ["Message delivery", "followUpMode", "select:one-at-a-time|all"],
   ["Images", "images.blockImages"],
   ["Security & privacy", "defaultProjectTrust", "select:ask|always|never"],
-  ["Security & privacy", "enableInstallTelemetry"],
 ];
 
 const setters = new Map([
@@ -53,13 +56,16 @@ const setters = new Map([
   ["defaultModel", "setDefaultModel"],
   ["defaultThinkingLevel", "setDefaultThinkingLevel"],
   ["cacheWarming", "setCacheWarmingMode"],
+  ["notices.cacheMisses", "setNotice"],
+  ["notices.cacheWarming", "setNotice"],
+  ["notices.compactionCosts", "setNotice"],
+  ["notices.reasoningDrops", "setNotice"],
   ["compaction.enabled", "setCompactionEnabled"],
   ["retry.enabled", "setRetryEnabled"],
   ["steeringMode", "setSteeringMode"],
   ["followUpMode", "setFollowUpMode"],
   ["images.blockImages", "setBlockImages"],
   ["defaultProjectTrust", "setDefaultProjectTrust"],
-  ["enableInstallTelemetry", "setEnableInstallTelemetry"],
 ]);
 
 const labels = new Map([

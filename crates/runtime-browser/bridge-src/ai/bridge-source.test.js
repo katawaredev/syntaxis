@@ -561,7 +561,7 @@ test("response limits produce an error and settle the session", async () => {
   expect(events.at(-1).kind).toBe("completed");
 });
 
-test("cancellation settles even when a tool response never arrives", async () => {
+test("cancellation settles an entire tool batch even when the first response never arrives", async () => {
   globalThis.fetch = async () =>
     response([
       {
@@ -573,6 +573,12 @@ test("cancellation settles even when a tool response never arrives", async () =>
               id: "read-1",
               type: "function",
               function: { name: "read", arguments: '{"path":"README.md"}' },
+            },
+            {
+              index: 1,
+              id: "read-2",
+              type: "function",
+              function: { name: "read", arguments: '{"path":"package.json"}' },
             },
           ],
         },
@@ -590,6 +596,10 @@ test("cancellation settles even when a tool response never arrives", async () =>
     recv: async () => new Promise(() => {}),
   });
   expect(events.at(-1).kind).toBe("completed");
+  expect(events.filter((event) => event.kind === "tool")).toHaveLength(1);
+  const results = events.at(-1).history.filter((message) => message.role === "toolResult");
+  expect(results.map((message) => message.toolCallId)).toEqual(["read-1", "read-2"]);
+  expect(results.every((message) => message.isError)).toBe(true);
 });
 
 test("Pi stops at 20 turns and retains the last tool result for continuation", async () => {

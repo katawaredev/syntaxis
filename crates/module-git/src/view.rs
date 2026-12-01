@@ -220,8 +220,7 @@ pub fn GitView(
     let can_tag = ports.tags().is_some();
     let commit_capabilities = ports
         .repository()
-        .map(|repository| repository.commit_capabilities())
-        .unwrap_or_default();
+        .map_or_default(|repository| repository.commit_capabilities());
     let mut refresh_key = use_signal(|| 0_u64);
     let mut selected = use_signal(|| None::<SelectedChange>);
     let mut expanded_diff = use_signal(|| false);
@@ -990,7 +989,7 @@ pub fn GitView(
                 capabilities: commit_capabilities,
                 has_staged_changes: repository.staged_count() > 0,
                 has_head: repository.branch.oid.is_some(),
-                initial_message: retry_commit().map(|request| request.message).unwrap_or_default(),
+                initial_message: retry_commit().map_or_default(|request| request.message),
                 pending: pending(),
                 error: operation_error(),
                 on_close: move |()| {

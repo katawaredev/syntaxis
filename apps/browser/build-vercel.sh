@@ -19,8 +19,8 @@ rustup install
 rustup show active-toolchain
 rustup target add wasm32-unknown-unknown
 
-dx_version=0.7.10
-if ! command -v dx >/dev/null 2>&1 || ! dx --version | grep -Eq '^(dx|dioxus|dioxus-cli) 0\.7\.10([[:space:]]|$)'; then
+dx_version=$(bash scripts/dev-tool-version.sh cargo:dioxus-cli)
+if ! command -v dx >/dev/null 2>&1 || [ "$(dx --version | awk '{print $2}')" != "$dx_version" ]; then
   # Release binaries can require a newer glibc than the Vercel build image.
   # Compile on the host so dx links against its available system libraries.
   # --force also replaces an incompatible binary left by an earlier build.
@@ -29,11 +29,12 @@ if ! command -v dx >/dev/null 2>&1 || ! dx --version | grep -Eq '^(dx|dioxus|dio
 fi
 dx --version
 
-if ! command -v bun >/dev/null 2>&1; then
+bun_version=$(bash scripts/dev-tool-version.sh bun)
+if ! command -v bun >/dev/null 2>&1 || [ "$(bun --version)" != "$bun_version" ]; then
   export BUN_INSTALL="$tools_dir/bun"
   curl --fail --silent --show-error --location https://bun.sh/install \
     --output "$tools_dir/install-bun.sh"
-  bash "$tools_dir/install-bun.sh" bun-v1.4.4
+  bash "$tools_dir/install-bun.sh" "bun-v$bun_version"
   export PATH="$BUN_INSTALL/bin:$PATH"
 fi
 

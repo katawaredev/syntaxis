@@ -48,9 +48,6 @@ version = "0.7.10"
 [dependencies.manganis-macro]
 version = "0.7.10"
 
-[dependencies.thiserror]
-version = "2.0.12"
-
 [target.'cfg(target_os = "android")'.dependencies.jni]
 version = "0.21.1"
 

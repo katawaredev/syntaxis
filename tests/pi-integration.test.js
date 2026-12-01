@@ -1,10 +1,49 @@
 import { expect, test } from "bun:test";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
 import { mkdtemp, mkdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { getPackageDir, ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
+
+test("server settings adapter updates individual Pi notices without replacing other settings", async () => {
+  const root = await mkdtemp(join(tmpdir(), "syntaxis-pi-notices-"));
+  const agentDir = join(root, "agent");
+  try {
+    const source = await readFile(
+      new URL("../crates/runtime-remote/src/ai/api/server/management/settings.rs", import.meta.url),
+      "utf8",
+    );
+    const script = source.match(/let script = r"([\s\S]*?)";/)[1];
+    const settings = SettingsManager.create(root, agentDir, { projectTrusted: false });
+    settings.setCacheWarmingMode("streaming");
+    await settings.flush();
+    for (const key of ["cacheMisses", "cacheWarming", "compactionCosts", "reasoningDrops"]) {
+      await promisify(execFile)("node", [
+        "--input-type=module",
+        "--eval",
+        script,
+        join(getPackageDir(), "dist/index.js"),
+        root,
+        agentDir,
+        "setNotice",
+        `notices.${key}`,
+        "true",
+      ]);
+    }
+    const saved = JSON.parse(await readFile(join(agentDir, "settings.json"), "utf8"));
+    expect(saved.notices).toEqual({
+      cacheMisses: true,
+      cacheWarming: true,
+      compactionCosts: true,
+      reasoningDrops: true,
+    });
+    expect(saved.cacheWarming).toBe("streaming");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
 
 test("Pi public settings and model APIs work in an isolated server directory", async () => {
   const root = await mkdtemp(join(tmpdir(), "syntaxis-pi-sdk-"));
@@ -54,7 +93,6 @@ test("Pi RPC answers the server adapter's startup commands without credentials",
         PATH: process.env.PATH,
         PI_CODING_AGENT_DIR: join(root, "agent"),
         PI_SKIP_VERSION_CHECK: "1",
-        PI_TELEMETRY: "0",
         NO_COLOR: "1",
       },
       stdio: ["pipe", "pipe", "pipe"],

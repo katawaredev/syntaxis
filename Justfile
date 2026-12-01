@@ -49,45 +49,45 @@ help:
 
 # Install the Rust components and target required for Dioxus web development.
 install-rust:
-    rustup show
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! command -v rustup >/dev/null 2>&1; then
+        echo "rustup is required. Install it from https://rustup.rs, reopen your shell, then run just install again." >&2
+        exit 1
+    fi
+    rustup toolchain install "$(bash scripts/dev-tool-version.sh rust)" \
+        --profile minimal --component clippy,rust-analyzer,rust-src,rustfmt \
+        --target wasm32-unknown-unknown
 
-# Install cargo-binstall when it is not already available.
-install-binstall:
+# Install or update cargo-binstall to the configured version.
+install-binstall: install-rust
     #!/usr/bin/env bash
     set -euo pipefail
 
-    if command -v cargo-binstall >/dev/null 2>&1; then
+    binstall_version="$(bash scripts/dev-tool-version.sh cargo-binstall)"
+    if command -v cargo-binstall >/dev/null 2>&1 && [[ "$(cargo-binstall -V)" == "$binstall_version" ]]; then
         echo "cargo-binstall is already installed"
     else
-        cargo install cargo-binstall
+        cargo install cargo-binstall --locked --version "$binstall_version"
     fi
 
 # Install the Dioxus CLI.
 install-dx: install-binstall
-    cargo binstall --no-confirm --locked dioxus-cli
+    cargo binstall --no-confirm --locked "dioxus-cli@$(bash scripts/dev-tool-version.sh cargo:dioxus-cli)"
 
 # Install optional high-value Rust development tools.
 install-goodies: install-binstall
-    cargo binstall --no-confirm --locked \
-        cargo-nextest \
-        cargo-machete \
-        cargo-deny \
-        cargo-edit \
-        cargo-expand
-
-# Install lefthook (available as a binary, not via cargo).
-install-lefthook:
     #!/usr/bin/env bash
     set -euo pipefail
+    packages=()
+    for tool in cargo-nextest cargo-machete cargo-deny cargo-edit cargo-expand; do
+        packages+=("$tool@$(bash scripts/dev-tool-version.sh "cargo:$tool")")
+    done
+    cargo binstall --no-confirm --locked "${packages[@]}"
 
-    repo="evilmartians/lefthook"
-    url=$(curl -sL "https://api.github.com/repos/$repo/releases/latest" |
-        grep -o '"browser_download_url": "[^"]*Linux_x86_64"' |
-        head -1 |
-        cut -d'"' -f4)
-    curl -sL "$url" -o /usr/local/bin/lefthook
-    chmod +x /usr/local/bin/lefthook
-    lefthook install
+# Install project Git hooks using the pinned Lefthook npm binary; no sudo needed.
+install-lefthook:
+    bunx --package "lefthook@$(bash scripts/dev-tool-version.sh lefthook)" lefthook install
 
 # Install all project development tooling.
 install: install-rust install-dx install-goodies install-lefthook install-lighthouse
@@ -97,13 +97,13 @@ install: install-rust install-dx install-goodies install-lefthook install-lighth
 
 # Update the Cargo-installed development tools.
 update-tools: install-binstall
-    cargo binstall --no-confirm --locked --force \
-        dioxus-cli \
-        cargo-nextest \
-        cargo-machete \
-        cargo-deny \
-        cargo-edit \
-        cargo-expand
+    #!/usr/bin/env bash
+    set -euo pipefail
+    packages=()
+    for tool in dioxus-cli cargo-nextest cargo-machete cargo-deny cargo-edit cargo-expand; do
+        packages+=("$tool@$(bash scripts/dev-tool-version.sh "cargo:$tool")")
+    done
+    cargo binstall --no-confirm --locked --force "${packages[@]}"
     just install-lefthook
 
 # Install the pinned Lighthouse CI dependency.
@@ -118,7 +118,7 @@ install-js:
 build-terminal: install-js
     bun run build:terminal
 
-# Build the browser-local just-bash bundle when its sources or pinned packages changed.
+# Build the browser-local Linux bridge when its sources or pinned packages changed.
 build-browser-terminal: install-js
     bun run build:browser-terminal
 
@@ -183,7 +183,11 @@ versions:
     for command in "${commands[@]}"; do
         if command -v "$command" >/dev/null 2>&1; then
             printf '%-20s ' "$command"
-            "$command" --version 2>/dev/null | head -n 1 || echo "installed"
+            if [[ "$command" == cargo-binstall ]]; then
+                "$command" -V
+            else
+                "$command" --version 2>/dev/null | head -n 1 || echo "installed"
+            fi
         else
             printf '%-20s %s\n' "$command" "not installed"
         fi

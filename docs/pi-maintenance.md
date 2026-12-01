@@ -10,6 +10,9 @@ Docker and Android packaging derive the CLI pin from that file. Updating the rep
 does not update an existing host installation; `SYNTAXIS_PI_COMMAND` selects its
 executable. Avoid changing the user's global Pi while updating project packages.
 
+To exercise the repository's pinned CLI locally after `bun install`, use
+`SYNTAXIS_PI_COMMAND="$PWD/node_modules/.bin/pi" just serve-server`.
+
 | Concern | Syntaxis source |
 | --- | --- |
 | Server process startup and RPC | `crates/agent-host/src/lib.rs`, `protocol.rs` |
@@ -22,6 +25,19 @@ executable. Avoid changing the user's global Pi while updating project packages.
 from the installed, pinned Pi docs. The generator checks every exposed setter;
 host capability detection is per setter so an older installation disables only
 unsupported controls. Edit the generator, not `generated_settings.rs`.
+
+The current pins are Pi 1.7.0. Its `setNotice(key, shown)` API controls cache misses,
+cache warming, compaction costs and reasoning drops independently. The server's
+Essentials controls pass both arguments and preserve the remaining notice flags.
+Pi removed install telemetry; do not expose its former setting or send the former
+`PI_TELEMETRY` environment variable. Browser AI continues to use the library loop
+and has no native notice or CLI settings store.
+
+The root package overrides pin patched cross-spawn 7.x and Undici 7.x releases
+because upstream packages require older versions exactly. Keep Pi's Undici 8.x
+dependency on its own major version. These overrides apply to this checkout's
+installed dependencies; they do not rewrite code embedded in Pi's bundled CLI
+or change a separately installed host CLI. Review those artifacts on each Pi update.
 
 ## Upgrade contracts
 
@@ -42,11 +58,13 @@ unsupported controls. Edit the generator, not `generated_settings.rs`.
   total without message-level billing certainty; keep its label as an estimate.
 - `durationMs` is optional on tool completion/history. Preserve recorded values;
   do not invent timings for old sessions or calls that never executed.
+- Cancelling a batch must record an error result for every tool call, including
+  calls that have not started, so the next provider request has a valid transcript.
 - Browser provider factories remain explicit. OAuth, native extensions, MCP and
   background cache warming belong to the server's full coding agent.
 
 Focused checks live beside the browser bridge and in `tests/pi-integration.test.js`
-(public SDK and production Node RPC startup) and `tests/pi-settings.test.js`
+(public SDK, production settings mutation and Node RPC startup) and `tests/pi-settings.test.js`
 (Markdown table parsing). They use isolated state and mocked providers, not user
 credentials. See [Testing](testing.md) for commands and the Rust QA approval rule.
 

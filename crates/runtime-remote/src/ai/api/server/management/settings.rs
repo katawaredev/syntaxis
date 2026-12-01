@@ -33,13 +33,14 @@ pub(crate) async fn update_pi_setting(
     validate_setting_value(definition.kind, &value)?;
     let (node, sdk) = settings_manager_module()?;
     let script = r"import { pathToFileURL } from 'node:url';
-const [sdkPath, cwd, agentDir, setter, encoded] = process.argv.slice(1);
+const [sdkPath, cwd, agentDir, setter, path, encoded] = process.argv.slice(1);
 const { SettingsManager } = await import(pathToFileURL(sdkPath).href);
 const manager = SettingsManager.create(cwd, agentDir, { projectTrusted: false });
 if (typeof manager[setter] !== 'function') throw new Error(`This Pi version does not support ${setter}`);
 let value = JSON.parse(encoded);
 if ((setter === 'setDefaultProvider' || setter === 'setDefaultModel') && value === '') value = undefined;
-manager[setter](value);
+if (setter === 'setNotice') manager.setNotice(path.slice('notices.'.length), value);
+else manager[setter](value);
 await manager.flush();
 const errors = manager.drainErrors();
 if (errors.length) throw errors[0].error;";
@@ -51,6 +52,7 @@ if (errors.length) throw errors[0].error;";
             .arg(root)
             .arg(agent_dir(root))
             .arg(definition.setter)
+            .arg(definition.path)
             .arg(value.to_string())
             .env("NO_COLOR", "1")
             .stdin(Stdio::null())

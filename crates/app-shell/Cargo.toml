@@ -22,7 +22,7 @@ syntaxis-module-terminal = { path = "../module-terminal" }
 syntaxis-notifications = { path = "../notifications" }
 syntaxis-ui = { path = "../ui" }
 syntaxis-workspace = { path = "../workspace" }
-url = "2.5.8"
+url = "2.5.9"
 web-time = "1.1.0"
 
 [lints]

@@ -43,6 +43,21 @@ Review `mise.toml` before trusting an unfamiliar checkout. It declares Rust and 
 target, Node.js, Bun, Dioxus CLI, Just, Lefthook, quality tools, and development language servers.
 Keep duplicate Rust, Node, Bun, and Dioxus versions aligned when upgrading.
 
+Alternatively, with Rustup, Bun 1.4.5 or newer and Just on `PATH`, run `just install`. It explicitly
+installs the repository's Rust toolchain before building cargo-binstall, and reads
+the remaining bootstrap versions from `mise.toml`. Rustup is a prerequisite, not
+installed by this recipe. Hooks use the pinned Lefthook npm binary without sudo.
+`just update-tools` reinstalls the configured tool versions; bump the pins first
+when upgrading. Installer tests check that CI and deployment pins stay aligned.
+Bun 1.4.5 is needed for the version-scoped security overrides and lockfile format;
+run `mise install` after pulling a tool-version update.
+
+Dioxus CLI 0.7.11 is an upstream CLI-only patch; the Dioxus and Manganis libraries
+remain at 0.7.10. Keep every `dioxus-primitives` revision aligned on the components
+repository's `v0.7` maintenance branch; its main branch targets Dioxus 0.8.
+The CLI currently logs a version-mismatch diagnostic for this supported pairing;
+check the command's actual exit status.
+
 The WebAssembly build includes a C shim and requires a C/C++ toolchain and Clang. The development
 container includes them. Local Mise overrides belong in ignored `mise.local.toml`.
 

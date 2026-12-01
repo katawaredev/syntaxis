@@ -5,7 +5,7 @@ edition = "2024"
 license = "MIT"
 publish = false
 
-[dependencies]
+[target.'cfg(target_arch = "wasm32")'.dependencies]
 dioxus = { version = "0.7.10" }
 syntaxis-app-shell = { path = "../../crates/app-shell" }
 syntaxis-runtime-browser = { path = "../../crates/runtime-browser" }

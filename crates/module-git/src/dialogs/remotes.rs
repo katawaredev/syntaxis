@@ -16,8 +16,7 @@ pub(crate) fn RemoteDialog(
         .map_or_else(|| "origin".into(), |remote| remote.name.clone());
     let initial_fetch_url = remote
         .as_ref()
-        .map(|remote| remote.fetch_url.clone())
-        .unwrap_or_default();
+        .map_or_default(|remote| remote.fetch_url.clone());
     let initial_push_url = remote.as_ref().map_or_else(String::new, |remote| {
         if remote.push_url == remote.fetch_url {
             String::new()

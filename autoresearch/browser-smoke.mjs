@@ -268,7 +268,11 @@ try {
   await page.waitForFunction(() => globalThis.SyntaxisBrowserKernel?.version === 1, {
     timeout: 30_000,
   });
-  await page.click('button[aria-label="New terminal"]');
+  // Loading the bridge precedes the Linux guest's asynchronous terminal connection.
+  await page.waitForSelector('button[aria-label="New terminal"]:not([disabled])', {
+    timeout: 120_000,
+  });
+  await page.click('button[aria-label="New terminal"]:not([disabled])');
   await page.waitForSelector("#terminal-name", { timeout: 30_000 });
   await setInputValue(page, "#terminal-name", "smoke shell");
   await clickButton(page, "Create terminal");
