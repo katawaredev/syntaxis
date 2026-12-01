@@ -76,7 +76,9 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          apps/Android/gradlew -p apps/Android :app:assembleRelease :app:testReleaseUnitTest :app:lintRelease --console=plain
+          # AGP 9 creates only debug unit tests by default. Pass the override here
+          # so retries also work with release tags that predate this workflow fix.
+          apps/Android/gradlew -p apps/Android -Pandroid.onlyEnableUnitTestForTheTestedBuildType=false :app:assembleRelease :app:testReleaseUnitTest :app:lintRelease --console=plain
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose apps/Android/app/build/outputs/apk/release/app-release.apk
           mkdir -p dist
           cp apps/Android/app/build/outputs/apk/release/app-release.apk dist/syntaxis.apk
@@ -113,8 +115,14 @@ jobs:
         env:
           EXPECTED_VERSION: ${{ inputs.version }}
         run: python3 apps/Android/verify-release.py "$EXPECTED_VERSION"
+      - name: Read release Rust toolchain
+        id: rust-toolchain
+        run: |
+          channel="$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
           targets: wasm32-unknown-unknown,${{ matrix.target }}
       - uses: oven-sh/setup-bun@v2
         with:
