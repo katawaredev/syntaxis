@@ -65,6 +65,12 @@ navigation actions; it never exposes credentials or shell execution. The shared
 `/new-project` and `/clone-project` routes also work in ordinary server sessions.
 Remote servers need the matching shared UI integration for destination switching.
 
+The server UI's legacy WebSocket URL shim activates only when the Android shell's
+native `SyntaxisAndroid` message bridge is present. It expands root-relative socket
+URLs for older WebViews on both Local and Remote connections. Ordinary server
+browser sessions retain the native `WebSocket` constructor; the standalone browser
+app does not load this shim.
+
 The Android-targeted server reports a Local/Termux runtime identity explicitly
 from its compilation target. Desktop backends with Mise advertise
 `ManagedToolchains`; Android does not. Managed templates, runtime tool maintenance,

@@ -85,6 +85,10 @@ cannot invoke it. It supports connection metadata, remote recents, fixed app
 navigation, and opening connection setup—not shell execution or credential access.
 No `addJavascriptInterface` bridge is used. TLS verification is never disabled.
 
+The shared server UI detects this native bridge to enable its older-WebView
+WebSocket URL workaround for both Local and Remote connections. Ordinary browser
+sessions keep their native WebSocket behavior.
+
 ## Updates and rollback
 
 Komi Store can install the APK from GitHub and track APK updates. Its optional

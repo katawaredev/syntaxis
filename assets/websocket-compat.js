@@ -1,4 +1,10 @@
 (() => {
+  // Only the Android shell needs legacy WebView URL handling. Its native bridge
+  // is available before page scripts on both local and configured remote origins.
+  if (!window.SyntaxisAndroid || typeof window.SyntaxisAndroid.postMessage !== "function") {
+    return;
+  }
+
   const NativeWebSocket = window.WebSocket;
 
   function CompatibleWebSocket(url, protocols) {
