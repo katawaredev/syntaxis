@@ -15,7 +15,7 @@ syntaxis-app-contracts = { path = "../app-contracts" }
 syntaxis-terminal = { path = "../terminal" }
 syntaxis-ui = { path = "../ui" }
 syntaxis-workspace = { path = "../workspace" }
-url = "2.5.8"
+url = "2.5.9"
 web-time = "1.1.0"
 
 [lints]

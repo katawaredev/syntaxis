@@ -24,7 +24,7 @@ pub(super) fn NewTerminalDialog(
             busy: creating(),
             name_error,
             create_disabled,
-            shell_label: "Server default shell",
+            shell_label: "Default shell",
             on_submit,
         }
     }

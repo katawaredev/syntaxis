@@ -164,17 +164,15 @@ mod tests {
             .unwrap(),
             vec![(0, 3), (18, 21)]
         );
-        assert!(
-            find_matches(
-                "anything",
-                "[",
-                SearchOptions {
-                    regex: true,
-                    ..SearchOptions::default()
-                }
-            )
-            .is_err()
-        );
+        find_matches(
+            "anything",
+            "[",
+            SearchOptions {
+                regex: true,
+                ..SearchOptions::default()
+            },
+        )
+        .unwrap_err();
         let source = "cat scatter CAT";
         assert_eq!(
             find_matches(

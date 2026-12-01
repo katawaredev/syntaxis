@@ -158,6 +158,7 @@ impl RuntimeStatusPort for BrowserWorkspaceCatalog {
                     RuntimeCapability::Terminal,
                     RuntimeCapability::Git,
                     RuntimeCapability::Agent,
+                    RuntimeCapability::LanguageServices,
                     RuntimeCapability::Preview,
                 ],
             },

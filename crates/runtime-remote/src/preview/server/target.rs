@@ -313,7 +313,7 @@ mod tests {
     }
 
     fn loopback_test_client() -> reqwest::Client {
-        reqwest::Client::builder()
+        crate::http::client_builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .build()

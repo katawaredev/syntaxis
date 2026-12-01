@@ -1,4 +1,10 @@
-# Wasmer browser execution
+# Legacy Wasmer execution
+
+The application terminal and AI shell now use [unkernel](browser-unkernel.md).
+This document records the retained development comparison harness; these commands
+are not exposed by the default Linux terminal. Build its assets explicitly with
+`bun run build:browser-legacy-terminal` before running the Wasmer smoke test.
+
 
 The standalone browser app embeds [Wasmer SDK](https://github.com/wasmerio/wasmer-sdk)
 as an optional command executor, pinned in `package.json`. It adds language runtimes and packaged

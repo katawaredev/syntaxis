@@ -53,7 +53,15 @@ const socketUrl = (endpoint) => {
   return url.href;
 };
 
-const openTransport = (endpoint) =>
+// Runtime adapters may register a local stream transport for an exact opaque
+// endpoint. Server connections retain the existing WebSocket implementation.
+const openTransport = (endpoint) => {
+  const local = globalThis.SyntaxisEditorTransports?.get(endpoint);
+  if (local) return local();
+  return openSocketTransport(endpoint);
+};
+
+const openSocketTransport = (endpoint) =>
   new Promise((resolve, reject) => {
     const handlers = new Set();
     const socket = new WebSocket(socketUrl(endpoint));
@@ -120,7 +128,7 @@ const createSession = async (config) => {
   };
   const client = new LSPClient({
     rootUri: config.rootUri,
-    timeout: 3000,
+    timeout: connection.timeout ?? 3000,
     sanitizeHTML,
     notificationHandlers: {
       "textDocument/publishDiagnostics": (_client, params) => {

@@ -249,39 +249,41 @@ pub(super) fn map_history(messages: &[Value]) -> Vec<ChatItem> {
                     }
                 }
             }
-            Some("toolResult") => {
-                if let Some(id) = string_field(message, "toolCallId") {
-                    let output = message
-                        .get("content")
-                        .map_or_else(String::new, extract_result_text);
-                    if let Some(ChatItem::Tool {
-                        output: existing,
-                        details,
-                        details_truncated,
-                        duration_ms,
-                        status,
-                        ..
-                    }) = items.iter_mut().find(|item| item.id() == id)
-                    {
-                        existing.clone_from(&output);
-                        *duration_ms = message.get("durationMs").and_then(Value::as_u64);
-                        let (next_details, next_truncated) = bounded_json(message.get("details"));
-                        if next_details.is_some() {
-                            details.clone_from(&next_details);
-                            *details_truncated = next_truncated;
-                        }
-                        *status = if message.get("isError").and_then(Value::as_bool) == Some(true) {
-                            ItemStatus::Failed
-                        } else {
-                            ItemStatus::Complete
-                        };
-                    }
-                }
-            }
+            Some("toolResult") => apply_history_tool_result(&mut items, message),
             _ => {}
         }
     }
     items
+}
+
+fn apply_history_tool_result(items: &mut [ChatItem], message: &Value) {
+    if let Some(id) = string_field(message, "toolCallId") {
+        let output = message
+            .get("content")
+            .map_or_else(String::new, extract_result_text);
+        if let Some(ChatItem::Tool {
+            output: existing,
+            details,
+            details_truncated,
+            duration_ms,
+            status,
+            ..
+        }) = items.iter_mut().find(|item| item.id() == id)
+        {
+            existing.clone_from(&output);
+            *duration_ms = message.get("durationMs").and_then(Value::as_u64);
+            let (next_details, next_truncated) = bounded_json(message.get("details"));
+            if next_details.is_some() {
+                details.clone_from(&next_details);
+                *details_truncated = next_truncated;
+            }
+            *status = if message.get("isError").and_then(Value::as_bool) == Some(true) {
+                ItemStatus::Failed
+            } else {
+                ItemStatus::Complete
+            };
+        }
+    }
 }
 pub(super) fn apply_fork_message_ids(items: &mut [ChatItem], messages: &[(String, String)]) {
     let mut message_index = 0;

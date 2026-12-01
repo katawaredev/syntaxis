@@ -1,0 +1,402 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { extname, join, resolve, sep } from "node:path";
+import puppeteer from "puppeteer-core";
+
+const root = resolve(import.meta.dirname, "../crates/runtime-browser/assets");
+const errors = [];
+const headers = {
+  "Cross-Origin-Opener-Policy": "same-origin",
+  "Cross-Origin-Embedder-Policy": "require-corp",
+  "Content-Security-Policy":
+    "default-src 'self'; connect-src 'self' https: wss:; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; worker-src 'self' blob:",
+};
+const server = createServer(async (request, response) => {
+  if (request.url === "/favicon.ico") return response.writeHead(204, headers).end();
+  if (request.url === "/")
+    return response
+      .writeHead(200, { ...headers, "content-type": "text/html" })
+      .end(
+        '<!doctype html><title>Unkernel integration</title><script src="/browser-terminal.bundle.js"></script>',
+      );
+  try {
+    const path = resolve(
+      root,
+      `.${decodeURIComponent(new URL(request.url, "http://localhost").pathname)}`,
+    );
+    if (!path.startsWith(`${root}${sep}`)) throw new Error("Invalid asset path");
+    const bytes = await readFile(path);
+    const type =
+      {
+        ".wasm": "application/wasm",
+        ".mjs": "application/javascript",
+        ".js": "application/javascript",
+      }[extname(path)] ?? "application/octet-stream";
+    const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers.range ?? "");
+    const base = { ...headers, "content-type": type, "accept-ranges": "bytes" };
+    if (range) {
+      const start = Number(range[1]),
+        end = Math.min(Number(range[2] || bytes.length - 1), bytes.length - 1);
+      response.writeHead(206, {
+        ...base,
+        "content-range": `bytes ${start}-${end}/${bytes.length}`,
+        "content-length": end - start + 1,
+      });
+      response.end(bytes.subarray(start, end + 1));
+    } else
+      response
+        .writeHead(200, { ...base, "content-length": bytes.length })
+        .end(request.method === "HEAD" ? undefined : bytes);
+  } catch {
+    response.writeHead(404, headers).end();
+  }
+});
+await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+let browser;
+let relay;
+let tlsDirectory;
+let relayConnections = 0;
+try {
+  browser = await puppeteer.launch({
+    headless: true,
+    protocolTimeout: 300_000,
+    executablePath: process.env.AUTORESEARCH_BROWSER_PATH ?? "/usr/bin/chromium",
+    ...(process.env.UNKERNEL_NETWORK_SMOKE === "1"
+      ? { args: ["--ignore-certificate-errors"] }
+      : {}),
+  });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(120_000);
+  page.on("pageerror", (error) => {
+    errors.push(error.message);
+    console.error(error.message);
+  });
+  page.on("console", (message) => {
+    if (message.type() === "error") console.error(message.text());
+  });
+  const sockets = [];
+  const session = await page.createCDPSession();
+  await session.send("Network.enable");
+  session.on("Network.webSocketCreated", ({ url }) => sockets.push(url));
+  await page.goto(`http://127.0.0.1:${server.address().port}/`);
+  const setup = () =>
+    page.evaluate(async () => {
+      globalThis.SyntaxisUnkernelAssets = "/browser-unkernel-sdk";
+      const root = await navigator.storage.getDirectory();
+      globalThis.__SYNTAXIS_BROWSER_WORKSPACE_ROOT__ = await root.getDirectoryHandle("smoke", {
+        create: true,
+      });
+      globalThis.changes = [];
+      addEventListener("syntaxis-unkernel-changes", (event) =>
+        changes.push(...event.detail.changes),
+      );
+    });
+  await setup();
+  const execute = (command) =>
+    page.evaluate((command) => SyntaxisBrowserKernel.execute("smoke", command), command);
+  console.log("Booting real Linux in a browser worker");
+  assert.match((await execute("uname -s; uname -m")).stdout, /Linux\naarch64/);
+  assert.equal(
+    await page.evaluate(async () => {
+      for await (const name of (await navigator.storage.getDirectory()).keys())
+        if (name === "kwdisk") return true;
+      return false;
+    }),
+    false,
+    "Guest backing disks must not appear in workspace files or ZIP exports",
+  );
+  assert.equal(
+    (await execute("printf 'hello 世界' > 'unicode.txt'; mkdir empty; cat unicode.txt")).stdout,
+    "hello 世界",
+  );
+  assert.equal(
+    await page.evaluate(async () =>
+      (
+        await (await __SYNTAXIS_BROWSER_WORKSPACE_ROOT__.getFileHandle("unicode.txt")).getFile()
+      ).text(),
+    ),
+    "hello 世界",
+  );
+  await page.evaluate(async () => {
+    const handle = await __SYNTAXIS_BROWSER_WORKSPACE_ROOT__.getFileHandle("editor.txt", {
+      create: true,
+    });
+    const writer = await handle.createWritable();
+    await writer.write("from editor");
+    await writer.close();
+  });
+  // The 9p client caches metadata for up to one second; a new name is immediate.
+  assert.equal((await execute("cat editor.txt")).stdout, "from editor");
+  assert.equal(
+    (
+      await execute(
+        "mv unicode.txt moved.txt; cat moved.txt; rm moved.txt; printf saved > /home/user/persistent-smoke",
+      )
+    ).exitCode,
+    0,
+  );
+  assert.ok(
+    (await page.evaluate(() => changes)).some(
+      (change) => change.path === "moved.txt" && change.kind === "deleted",
+    ),
+  );
+  assert.notEqual((await execute("ln -s editor.txt link.txt")).exitCode, 0);
+  assert.equal(
+    (await execute("printf '#!/bin/sh\necho executable\\n' > run.sh; chmod +x run.sh; ./run.sh"))
+      .stdout,
+    "executable\n",
+  );
+  console.log(
+    "Live editor/guest files, changes, rename, permissions and explicit link failure passed",
+  );
+  const interactive = await page.evaluate(async () => {
+    const api = SyntaxisBrowserKernel;
+    const id = await api.connect("smoke");
+    await api.send(id, { type: "hello", version: 2 });
+    await api.receive(id);
+    await api.send(id, {
+      type: "create",
+      size: { columns: 90, rows: 30, pixel_width: 0, pixel_height: 0 },
+    });
+    const created = await api.receive(id);
+    await api.send(id, { type: "attach", session_id: created.session.id });
+    await api.send(id, {
+      type: "write",
+      session_id: created.session.id,
+      data: Array.from(new TextEncoder().encode("printf 'interactive-ok\\n'\n")),
+    });
+    let output = "";
+    while (!output.includes("interactive-ok\r\n")) {
+      const message = await api.receive(id);
+      if (message.type === "output")
+        output += new TextDecoder().decode(new Uint8Array(message.data));
+    }
+    api.disconnect(id);
+    const next = await api.connect("smoke");
+    await api.send(next, { type: "hello", version: 2 });
+    await api.receive(next);
+    await api.send(next, { type: "list" });
+    const sessions = await api.receive(next);
+    await api.send(next, { type: "close_all" });
+    api.disconnect(next);
+    return { output, count: sessions.sessions.length };
+  });
+  assert.equal(interactive.count, 1);
+  console.log("Interactive PTY, reconnect and session lifecycle passed");
+  const cancelled = execute("printf retained > cancelled.txt; sleep 30");
+  await page.waitForFunction(async () => {
+    try {
+      return (
+        (await (
+          await (await __SYNTAXIS_BROWSER_WORKSPACE_ROOT__.getFileHandle("cancelled.txt")).getFile()
+        ).text()) === "retained"
+      );
+    } catch {
+      return false;
+    }
+  });
+  await page.evaluate(() => SyntaxisBrowserKernel.cancel());
+  assert.equal((await cancelled).exitCode, 130);
+  assert.equal((await execute("cat cancelled.txt")).stdout, "retained");
+  // Force disk flush before reload; browser shutdown is not an fsync guarantee.
+  await execute("sync");
+  await page.reload();
+  await setup();
+  assert.equal((await execute("cat /home/user/persistent-smoke")).stdout, "saved");
+  assert.equal((await execute("cat editor.txt")).stdout, "from editor");
+  const second = await browser.newPage();
+  await second.goto(page.url());
+  const locked = await second.evaluate(async () => {
+    SyntaxisUnkernelAssets = "/browser-unkernel-sdk";
+    __SYNTAXIS_BROWSER_WORKSPACE_ROOT__ = await (
+      await navigator.storage.getDirectory()
+    ).getDirectoryHandle("smoke");
+    try {
+      await SyntaxisBrowserKernel.execute("smoke", "true");
+      return "unexpected success";
+    } catch (error) {
+      return error.message;
+    }
+  });
+  assert.match(locked, /another tab/);
+  await second.close();
+  await page.evaluate(async () => {
+    globalThis.originalRoot = __SYNTAXIS_BROWSER_WORKSPACE_ROOT__;
+    __SYNTAXIS_BROWSER_WORKSPACE_ROOT__ = await (
+      await navigator.storage.getDirectory()
+    ).getDirectoryHandle("other", { create: true });
+    dispatchEvent(new Event("syntaxis-workspace-root-changed"));
+  });
+  assert.equal(
+    (await execute("test ! -e /home/user/persistent-smoke; printf other > other.txt")).exitCode,
+    0,
+  );
+  await page.evaluate(() => {
+    __SYNTAXIS_BROWSER_WORKSPACE_ROOT__ = originalRoot;
+    dispatchEvent(new Event("syntaxis-workspace-root-changed"));
+  });
+  assert.equal(
+    (await execute("cat /home/user/persistent-smoke; test ! -e other.txt")).stdout,
+    "saved",
+  );
+  console.log("Folder switching and cross-tab disk ownership passed");
+  assert.deepEqual(sockets, [], "Default execution must not open an external relay");
+  assert.deepEqual(errors, []);
+  console.log(
+    "Cancellation, retained writes, persistent Linux disk and no hidden networking passed",
+  );
+  if (process.env.UNKERNEL_NETWORK_SMOKE === "1") {
+    const { server: wisp } = await import("@mercuryworkshop/wisp-js/server");
+    tlsDirectory = await mkdtemp(join(tmpdir(), "syntaxis-wisp-"));
+    execFileSync(
+      "openssl",
+      [
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-days",
+        "1",
+        "-keyout",
+        join(tlsDirectory, "key.pem"),
+        "-out",
+        join(tlsDirectory, "cert.pem"),
+        "-subj",
+        "/CN=localhost",
+      ],
+      { stdio: "ignore" },
+    );
+    relay = createHttpsServer({
+      key: await readFile(join(tlsDirectory, "key.pem")),
+      cert: await readFile(join(tlsDirectory, "cert.pem")),
+    });
+    relay.on("upgrade", (req, socket, head) => {
+      relayConnections++;
+      wisp.routeRequest(req, socket, head);
+    });
+    await new Promise((resolve) => relay.listen(0, "127.0.0.1", resolve));
+    await page.evaluate(async (port) => {
+      const dir = await __SYNTAXIS_BROWSER_WORKSPACE_ROOT__.getDirectoryHandle(".syntaxis", {
+        create: true,
+      });
+      const file = await dir.getFileHandle("unkernel.json", { create: true });
+      const writer = await file.createWritable();
+      await writer.write(JSON.stringify({ wisp: `wss://127.0.0.1:${port}/` }));
+      await writer.close();
+    }, relay.address().port);
+    await page.reload();
+    await setup();
+    console.log(
+      "Installing native Git and Node through the explicitly configured local Wisp relay",
+    );
+    // Package installation is an interactive-terminal workload; do not impose
+    // the AI command tool's 120-second limit on a cold npm installation.
+    const installed = await page.evaluate(async () => {
+      const api = SyntaxisBrowserKernel;
+      const id = await api.connect("smoke");
+      await api.send(id, { type: "hello", version: 2 });
+      await api.receive(id);
+      await api.send(id, {
+        type: "create",
+        size: { columns: 120, rows: 40, pixel_width: 0, pixel_height: 0 },
+      });
+      const { session } = await api.receive(id);
+      await api.send(id, { type: "attach", session_id: session.id });
+      const command =
+        "sudo sh -c 'sed s,/main,/community, /etc/apk/repositories > /tmp/community; cat /tmp/community >> /etc/apk/repositories' && sudo apk add git nodejs npm && sudo npm install --prefix /usr/local -g --ignore-scripts vscode-langservers-extracted@4.10.0";
+      await api.send(id, {
+        type: "write",
+        session_id: session.id,
+        data: Array.from(
+          new TextEncoder().encode(`${command}; printf '\\nSYNTAXIS_EXIT:%s\\n' "$?"\n`),
+        ),
+      });
+      let stdout = "";
+      try {
+        while (true) {
+          const message = await api.receive(id);
+          if (message.type !== "output") continue;
+          stdout = (stdout + new TextDecoder().decode(new Uint8Array(message.data))).slice(-65536);
+          const exit = /\r?\nSYNTAXIS_EXIT:(\d+)\r?\n/.exec(stdout);
+          if (exit) return { stdout, exitCode: Number(exit[1]) };
+        }
+      } finally {
+        await api.send(id, { type: "close", session_id: session.id });
+        api.disconnect(id);
+      }
+    });
+    assert.equal(installed.exitCode, 0, JSON.stringify(installed));
+    const native = await execute(
+      'git init -b main native; cd native; git config user.name Smoke; git config user.email smoke@example.invalid; printf tracked > tracked.txt; git add tracked.txt; git commit -m initial; git status --porcelain; node --max-old-space-size=128 -e \'require("fs").writeFileSync("node.txt","native-node")\'',
+    );
+    assert.equal(native.exitCode, 0, JSON.stringify(native));
+    assert.equal(
+      await page.evaluate(async () =>
+        (
+          await (
+            await (
+              await __SYNTAXIS_BROWSER_WORKSPACE_ROOT__.getDirectoryHandle("native")
+            ).getFileHandle("node.txt")
+          ).getFile()
+        ).text(),
+      ),
+      "native-node",
+    );
+    const clone = await execute(
+      "git clone --depth 1 https://github.com/katawaredev/syntaxis.git cloned; test -f cloned/Cargo.toml",
+    );
+    assert.equal(clone.exitCode, 0, JSON.stringify(clone));
+    const languageServer = await page.evaluate(async () => {
+      const config = await SyntaxisBrowserKernel.languageService("smoke", {
+        id: "vscode-json-language-server",
+        executable: "vscode-json-language-server",
+        args: ["--stdio"],
+      });
+      const connection = await SyntaxisEditorTransports.get(config.endpoint)();
+      const response = new Promise((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error("JSON language server did not initialize")),
+          20_000,
+        );
+        connection.transport.subscribe((message) => {
+          const value = JSON.parse(message);
+          if (value.id === 1) {
+            clearTimeout(timer);
+            resolve(value);
+          }
+        });
+      });
+      connection.transport.send(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: { processId: null, rootUri: "file:///workspace/", capabilities: {} },
+        }),
+      );
+      const result = await response;
+      connection.socket.close();
+      return result;
+    });
+    assert.ok(
+      languageServer.result.capabilities.textDocumentSync !== undefined,
+      JSON.stringify(languageServer),
+    );
+    assert.ok(relayConnections > 0);
+    assert.ok(sockets.every((url) => url === `wss://127.0.0.1:${relay.address().port}/`));
+    assert.deepEqual(errors, []);
+    console.log(
+      "Native Git commit, Node file access, cloning Syntaxis and real JSON language server initialization passed",
+    );
+  }
+} finally {
+  await browser?.close();
+  if (relay) await new Promise((resolve) => relay.close(resolve));
+  await new Promise((resolve) => server.close(resolve));
+  if (tlsDirectory) await rm(tlsDirectory, { recursive: true, force: true });
+}

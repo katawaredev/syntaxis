@@ -184,10 +184,10 @@ fn DiffLineView(line: DiffLine) -> Element {
             div { class: "dxc-diff-meta", aria_hidden: "true",
                 span { class: "dxc-diff-marker", "{marker}" }
                 span { class: "dxc-diff-old-line",
-                    {line.old_line.map(|line| line.to_string()).unwrap_or_default()}
+                    {line.old_line.map_or_default(|line| line.to_string())}
                 }
                 span { class: "dxc-diff-new-line",
-                    {line.new_line.map(|line| line.to_string()).unwrap_or_default()}
+                    {line.new_line.map_or_default(|line| line.to_string())}
                 }
             }
             code { class: "dxc-diff-code",

@@ -30,6 +30,10 @@
 /crates/runtime-browser/assets/browser-terminal.bundle.js
 /crates/runtime-browser/assets/browser-terminal.bundle.stamp
 /crates/runtime-browser/assets/browser-wasmer-sdk/
+/crates/runtime-browser/assets/browser-unkernel-sdk/
+/crates/runtime-browser/assets/browser-xterm.bundle.js
+/crates/runtime-browser/assets/browser-legacy-terminal.bundle.js
+/crates/runtime-browser/assets/browser-legacy-terminal.bundle.stamp
 /crates/runtime-browser/assets/browser-ai.bundle.js
 /crates/runtime-browser/assets/browser-ai.bundle.stamp
 

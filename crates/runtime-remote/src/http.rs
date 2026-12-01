@@ -1,4 +1,4 @@
-//! Keep the bundled WebPKI roots and ring backend used before reqwest 0.13.
+//! Keep the bundled `WebPKI` roots and ring backend used before reqwest 0.13.
 //! Platform verification on Android requires a JVM, which Termux does not have.
 
 pub(crate) fn client_builder() -> reqwest::ClientBuilder {

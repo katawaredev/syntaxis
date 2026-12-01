@@ -1,4 +1,8 @@
 #![allow(
+    unreachable_code,
+    reason = "Dioxus 0.7 Routable generates unreachable error branches for infallible route parameters"
+)]
+#![allow(
     clippy::clone_on_ref_ptr,
     clippy::redundant_locals,
     clippy::no_effect_underscore_binding,

@@ -20,8 +20,7 @@ pub(crate) fn BranchDialog(
         branches
             .iter()
             .find(|branch| !branch.current && !branch.remote)
-            .map(|branch| branch.name.clone())
-            .unwrap_or_default()
+            .map_or_default(|branch| branch.name.clone())
     } else {
         String::new()
     };

@@ -23,10 +23,11 @@ syntaxis-git = { path = "../git" }
 syntaxis-workspace = { path = "../workspace" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+futures = "0.3.34"
+syntaxis-editor = { path = "../editor" }
 base64 = "0.23.1"
 js-sys = "0.3.107"
 syntaxis-workspace-browser = { path = "../workspace-browser" }
-syntaxis-terminal-browser = { path = "../terminal-browser" }
 wasm-bindgen = "0.2.130"
 wasm-bindgen-futures = "0.4.80"
 web-sys = { version = "0.3.107", features = [

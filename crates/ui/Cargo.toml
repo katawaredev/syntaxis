@@ -10,7 +10,7 @@ readme = "README.md"
 dioxus = "0.7.10"
 dioxus-devicons = "1.1.0"
 dioxus-icons = "=0.1.0"
-dioxus-primitives = { git = "https://github.com/DioxusLabs/dioxus-components", rev = "9a758255ea26e2b20c8cecf4c1c946feb9e71da7" }
+dioxus-primitives = { git = "https://github.com/DioxusLabs/dioxus-components", rev = "8db95e8d6e024f3181547100ba74724db0793780" }
 syntaxis-editor = { path = "../editor" }
 syntaxis-git = { path = "../git" }
 syntaxis-terminal = { path = "../terminal" }

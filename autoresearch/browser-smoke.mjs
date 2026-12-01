@@ -30,13 +30,27 @@ if (process.env.BROWSER_DIST) {
         if (!candidate?.isFile()) path = resolve(root, "index.html");
       }
       const content = await readFile(path);
-      response.writeHead(200, {
+      const headers = {
         "content-type": contentType(path),
         "cache-control": "no-store",
         "cross-origin-opener-policy": "same-origin",
         "cross-origin-embedder-policy": "require-corp",
-      });
-      response.end(content);
+        "accept-ranges": "bytes",
+      };
+      const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers.range ?? "");
+      if (range) {
+        const start = Number(range[1]);
+        const end = Math.min(Number(range[2] || content.length - 1), content.length - 1);
+        response.writeHead(206, {
+          ...headers,
+          "content-range": `bytes ${start}-${end}/${content.length}`,
+          "content-length": end - start + 1,
+        });
+        response.end(content.subarray(start, end + 1));
+      } else {
+        response.writeHead(200, { ...headers, "content-length": content.length });
+        response.end(request.method === "HEAD" ? undefined : content);
+      }
     } catch (error) {
       response.writeHead(500).end(String(error));
     }
@@ -78,6 +92,14 @@ await writeFile(
 
 page.on("console", (message) => {
   if (message.type() !== "error") return;
+  // A static debug distribution has no Dioxus development WebSocket. Release
+  // assets omit it; keep application/guest transport failures visible below.
+  if (
+    process.env.BROWSER_DIST &&
+    message.text().includes("WebSocket connection to") &&
+    message.text().includes("/_dioxus?")
+  )
+    return;
   if (
     message.text().includes("preview.invalid") &&
     message.text().includes("Content Security Policy")
@@ -241,89 +263,60 @@ try {
     throw new Error("Browser Preview did not enforce its no-network content policy.");
   }
 
-  stage = "Terminal execute and cancel";
-  await open("/workspaces/browser/terminal", "[aria-label='Browser terminal']");
-  await page.waitForFunction(() => globalThis.SyntaxisBrowserBash?.version === 1, {
+  stage = "Interactive Linux terminal";
+  await open("/workspaces/browser/terminal", "[data-terminal-shell]");
+  await page.waitForFunction(() => globalThis.SyntaxisBrowserKernel?.version === 1, {
     timeout: 30_000,
   });
-  await page.click('button[aria-label="New terminal"]');
+  // Loading the bridge precedes the Linux guest's asynchronous terminal connection.
+  await page.waitForSelector('button[aria-label="New terminal"]:not([disabled])', {
+    timeout: 120_000,
+  });
+  await page.click('button[aria-label="New terminal"]:not([disabled])');
   await page.waitForSelector("#terminal-name", { timeout: 30_000 });
   await setInputValue(page, "#terminal-name", "smoke shell");
   await clickButton(page, "Create terminal");
-  const terminalInput = 'section[aria-label="Browser terminal"] form input:not([disabled])';
-  await page.waitForSelector(terminalInput, { timeout: 30_000 });
-  await setInputValue(page, terminalInput, "echo terminal-smoke");
-  await page.$eval('section[aria-label="Browser terminal"] form', (form) => form.requestSubmit());
-  await page.waitForFunction(() => document.body.innerText.includes("terminal-smoke"), {
-    timeout: 30_000,
-  });
-  await setInputValue(page, terminalInput, "sleep 5");
-  await page.$eval('section[aria-label="Browser terminal"] form', (form) => form.requestSubmit());
-  await page.waitForSelector('button[aria-label="Stop command"]', { timeout: 30_000 });
-  await page.click('button[aria-label="Stop command"]');
-  await page.waitForFunction(() => document.body.innerText.includes("Command cancelled."), {
-    timeout: 30_000,
-  });
-
-  if (process.env.BROWSER_WASMER_SMOKE === "1") {
-    stage = "Wasmer OPFS reconciliation";
-    const submitTerminal = async (command) => {
-      await page.waitForSelector(terminalInput, { timeout: 30_000 });
-      const recordCount = await page.$$eval(
-        'section[aria-label="Browser terminal"] article',
-        (records) => records.length,
-      );
-      await setInputValue(page, terminalInput, command);
-      await page.$eval('section[aria-label="Browser terminal"] form', (form) =>
-        form.requestSubmit(),
-      );
-      await page.waitForFunction(
-        (count) =>
-          document.querySelectorAll('section[aria-label="Browser terminal"] article').length >
-          count,
-        { timeout: 120_000 },
-        recordCount,
-      );
-      await page.waitForSelector(terminalInput, { timeout: 30_000 });
-    };
-    await submitTerminal(
-      'wasmer run python -- -c \'from pathlib import Path; Path("wasmer-smoke.txt").write_text("guest persisted"); print("wasmer-ready")\'',
-    );
-    const fileText = await page.evaluate(async () => {
-      const root = await navigator.storage.getDirectory();
-      const handle = await root.getFileHandle("wasmer-smoke.txt");
-      return (await handle.getFile()).text();
-    });
-    if (fileText !== "guest persisted") throw new Error("Wasmer file changes did not reach OPFS.");
-    await submitTerminal("cat wasmer-smoke.txt");
-    await page.waitForFunction(() => document.body.innerText.includes("guest persisted"), {
-      timeout: 30_000,
-    });
-    await submitTerminal("mkdir -p node_modules; echo original > preserved.txt");
-    await submitTerminal(
-      'wasmer run python -- -c \'from pathlib import Path; Path("node_modules/blocked.txt").write_text("blocked"); Path("preserved.txt").write_text("invalid update")\'',
-    );
-    await page.waitForFunction(
-      () => document.body.innerText.includes("Generated or internal workspace paths are read-only"),
-      { timeout: 30_000 },
-    );
-    const protection = await page.evaluate(async () => {
-      const root = await navigator.storage.getDirectory();
-      const preserved = await root.getFileHandle("preserved.txt");
-      const generated = await root.getDirectoryHandle("node_modules");
-      let blocked = false;
+  await page.waitForSelector(".xterm-helper-textarea", { timeout: 60_000 });
+  await page.focus(".xterm-helper-textarea");
+  await page.keyboard.type(
+    "printf 'terminal-smoke\\n'; printf 'guest persisted' > linux-smoke.txt",
+  );
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(
+    async () => {
       try {
-        await generated.getFileHandle("blocked.txt");
-        blocked = true;
-      } catch (error) {
-        if (error.name !== "NotFoundError") throw error;
+        const root = await navigator.storage.getDirectory();
+        return (
+          (await (await (await root.getFileHandle("linux-smoke.txt")).getFile()).text()) ===
+          "guest persisted"
+        );
+      } catch {
+        return false;
       }
-      return { text: await (await preserved.getFile()).text(), blocked };
-    });
-    if (protection.text !== "original\n" || protection.blocked)
-      throw new Error("Wasmer protected-path rejection applied partial file changes.");
-    await submitTerminal("rm -rf node_modules preserved.txt wasmer-smoke.txt");
-  }
+    },
+    { timeout: 60_000 },
+  );
+  await page.keyboard.type("sleep 30");
+  await page.keyboard.press("Enter");
+  await page.keyboard.down("Control");
+  await page.keyboard.press("c");
+  await page.keyboard.up("Control");
+  await page.keyboard.type("printf resumed > cancelled-smoke.txt");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(
+    async () => {
+      try {
+        const root = await navigator.storage.getDirectory();
+        return (
+          (await (await (await root.getFileHandle("cancelled-smoke.txt")).getFile()).text()) ===
+          "resumed"
+        );
+      } catch {
+        return false;
+      }
+    },
+    { timeout: 30_000 },
+  );
 
   stage = "Git initialization";
   await open("/workspaces/browser/git", "#workspace-main-content");
@@ -638,6 +631,7 @@ function contentType(path) {
       ".html": "text/html; charset=utf-8",
       ".ico": "image/x-icon",
       ".js": "text/javascript; charset=utf-8",
+      ".mjs": "text/javascript; charset=utf-8",
       ".json": "application/json; charset=utf-8",
       ".png": "image/png",
       ".svg": "image/svg+xml",

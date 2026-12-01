@@ -254,8 +254,7 @@ pub(super) fn handle_pi_response(
             let models = data
                 .get("models")
                 .and_then(Value::as_array)
-                .map(|models| models.iter().filter_map(parse_model).collect::<Vec<_>>())
-                .unwrap_or_default();
+                .map_or_default(|models| models.iter().filter_map(parse_model).collect::<Vec<_>>());
             lock(state).snapshot.models.clone_from(&models);
             let _ = events.send(ServerMessage::Models { models });
         }
@@ -263,13 +262,12 @@ pub(super) fn handle_pi_response(
             let commands = data
                 .get("commands")
                 .and_then(Value::as_array)
-                .map(|commands| {
+                .map_or_default(|commands| {
                     commands
                         .iter()
                         .filter_map(parse_command)
                         .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
+                });
             lock(state).snapshot.commands.clone_from(&commands);
             let _ = events.send(ServerMessage::Commands { commands });
         }
@@ -340,7 +338,7 @@ pub(super) fn handle_fork_messages_response(
     let fork_messages = data
         .get("messages")
         .and_then(Value::as_array)
-        .map(|messages| {
+        .map_or_default(|messages| {
             messages
                 .iter()
                 .filter_map(|message| {
@@ -350,8 +348,7 @@ pub(super) fn handle_fork_messages_response(
                     ))
                 })
                 .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+        });
     let mut guard = lock(state);
     guard.fork_messages = fork_messages;
     let messages = guard.fork_messages.clone();
@@ -655,15 +652,14 @@ pub(super) fn handle_extension_request(
                 let lines = record
                     .get("widgetLines")
                     .and_then(Value::as_array)
-                    .map(|lines| {
+                    .map_or_default(|lines| {
                         lines
                             .iter()
                             .filter_map(Value::as_str)
                             .take(20)
                             .map(|line| truncate_chars(line.to_owned(), 500))
                             .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
+                    });
                 if !lines.is_empty() {
                     let placement = match record.get("widgetPlacement").and_then(Value::as_str) {
                         Some("belowEditor") => "belowEditor",
@@ -701,14 +697,13 @@ pub(super) fn handle_extension_request(
         options: record
             .get("options")
             .and_then(Value::as_array)
-            .map(|options| {
+            .map_or_default(|options| {
                 options
                     .iter()
                     .filter_map(Value::as_str)
                     .map(str::to_owned)
                     .collect()
-            })
-            .unwrap_or_default(),
+            }),
         placeholder: string_field(record, "placeholder"),
         prefill: string_field(record, "prefill"),
     };

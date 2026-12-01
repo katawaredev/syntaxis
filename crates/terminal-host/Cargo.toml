@@ -12,7 +12,7 @@ syntaxis-notifications-host = { path = "../notifications-host" }
 syntaxis-terminal = { path = "../terminal" }
 syntaxis-workspace = { path = "../workspace" }
 tokio = { version = "1.54.1", features = ["rt", "sync", "time"] }
-uuid = { version = "1.29.2", features = ["v4"] }
+uuid = { version = "1.29.3", features = ["v4"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tempfile = "3.27.0"

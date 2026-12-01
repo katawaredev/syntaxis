@@ -15,8 +15,8 @@ self-hosted app.
 See [browser acceptance checks](../../docs/testing.md#browser-acceptance) for security
 invariants and the recurring release checklist, and [Browser AI](../../docs/browser-ai.md)
 for the AI runtime's providers, tools, and limits.
-See [Wasmer browser execution](../../docs/browser-wasmer.md) for optional Python,
-Node-compatible JavaScript, real Bash/ripgrep, and local WASI tools.
+See [Unkernel browser execution](../../docs/browser-unkernel.md) for interactive Linux
+terminals, package installation, language servers, persistence and opt-in networking.
 
 ## Run locally
 
@@ -36,8 +36,8 @@ dx build --package syntaxis-browser --platform web --release --locked --debug-sy
 The static deployment output is generated under
 `target/dx/syntaxis-browser/release/web/public`.
 Other static hosts must send COOP `same-origin` and COEP `require-corp` to enable
-Wasmer threads. `just serve-browser` and the included Vercel configuration supply
-these headers. Ordinary shell commands work when isolation is unavailable.
+the Linux worker. `just serve-browser` and the included Vercel configuration supply
+these headers. JSPI support is also required; unsupported browsers show an explicit error.
 
 ## Deploy on Vercel
 
@@ -50,10 +50,10 @@ as the framework preset, keep **Build Command** as `sh build-vercel.sh` and
 script installs the locked JavaScript dependencies).
 
 The script provisions Rust using `rust-toolchain.toml`, installs the WASM target,
-and compiles the pinned Dioxus CLI 0.7.10 from source when a matching, runnable
+and compiles the pinned Dioxus CLI from `mise.toml` when a matching, runnable
 CLI is unavailable. Compiling on the build host avoids the newer glibc requirement
 of the upstream Linux release binaries. This adds several minutes to a cold build
-and requires a native C/C++ build toolchain. It also installs Bun 1.4.4 if missing and
+and requires a native C/C++ build toolchain. It also installs the pinned Bun if needed and
 builds all browser bridges, including AI. Node.js must be available in the build
 image for the JavaScript build scripts. Tool downloads live under `target/vercel-tools`;
 the first build also downloads Rust and Cargo dependencies. No server runtime or
@@ -87,37 +87,33 @@ See the [Vercel Web Analytics setup guide](https://vercel.com/docs/analytics/qui
 - Keep multiple text files open with independent dirty buffers and protected close/navigation.
 - Preview HTML files in a sandboxed iframe with bounded local asset support.
 - Upload/download files and import/export the workspace as a bounded ZIP archive.
-- Run bounded `just-bash` commands locally and reconcile their file changes
-  back to the active browser workspace.
-- Run optional Wasmer Python, Node-compatible JavaScript, Bash, ripgrep, pinned
-  registry packages, and workspace WASI modules through `wasmer run`.
-- Define project tool aliases in `.syntaxis/wasmer.json`, discover them with
-  `wasmer tools`, and prefetch packages with `wasmer prepare`.
+- Run interactive Linux terminals and real command-line tools in unkernel.
+- Persist installed guest tools separately from the workspace.
+- Connect installed Linux language servers to the shared editor through stdio.
+- Configure an explicit Wisp relay for guest package downloads and networked Git.
 - Detect conflicting writes using the shared Syntaxis file-version model.
 - Reuse the shared CodeMirror editor, file-tree viewport, AI chrome, and terminal run menu.
 - Use a real local Git repository for status, staging, commits, history, branches,
   diffs, and checkout operations.
-- Detect package.json, Justfile, and Makefile commands; native-runtime commands remain visibly disabled.
+- Detect package.json, Justfile, and Makefile commands for execution in Linux.
 - Use optional BYOK AI chat with provider credentials configured under AI Settings.
 - Access the shared, scrollable file explorer on desktop and mobile layouts.
 
-The browser terminal snapshots at most 32 MiB total and 8 MiB per file. Common
-generated directories (`node_modules`, `target`, `dist`, `.git`, and similar)
-remain visible but their contents are protected and omitted from the bounded
-snapshot. It is a command console rather than a PTY: shell variables and
-working-directory state reset between commands, interactive processes are
-unavailable, and network access is disabled.
-Wasmer runtime assets load on demand, and packages are downloaded and cached in
-browser-origin storage on first use. Guest processes remain offline and close
-after each command; their workspace files use the existing reconciliation checks.
-No application server or WISP proxy is required.
+The terminal starts in a live `/workspace` mount of the active browser directory,
+including `.git` and generated directories. Interactive sessions retain shell state;
+AI command invocations use independent shells. Linux system files and packages
+persist on a separate browser-private disk. No network relay is selected by default.
+Browser directory mounts lack hard/symbolic links and durable POSIX permissions;
+projects needing those can run on the guest's native disk. See the unkernel guide
+for the remaining integration limits.
 
 The browser product stores and mutates ordinary `.git` metadata through isomorphic-git.
 It supports HTTPS clone, remote management, fetch, pull, publish, and push.
 Connections require host CORS support or an explicitly configured trusted CORS
 proxy, with browser connection settings and credentials separate from the server.
-SSH, credential helpers, GPG signing, rebase, worktrees, hooks, partial-hunk
-staging, and force pushes are unsupported in the browser. AI keys
+The Git toolbar still lacks SSH, credential helpers, GPG signing, rebase, worktrees,
+hooks, partial-hunk staging and force pushes. Native Git in the Linux terminal has
+its own capabilities and credentials; no toolbar or server credentials are copied into it. AI keys
 remain in memory, are configured at `/workspaces/<slug>/ai/settings/provider-accounts`, and go
 directly to the selected provider, so that provider must allow browser CORS. ZIP import/export is
 intentionally merge-only: existing workspace paths are never overwritten by an

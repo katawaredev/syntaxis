@@ -123,17 +123,9 @@ Each resource is limited to 128 KiB; resource directories allow 100 entries.
 Combined automatically loaded instructions and expanded prompts each have a
 128 KiB limit. Large resources fail explicitly rather than being silently truncated.
 
-`bash` uses the just-bash browser shell and optional [Wasmer tools](browser-wasmer.md).
-The agent can inspect `wasmer help` / `wasmer status` and run
-`wasmer run python|node|rg|bash -- arguments`, pinned registry packages, or local
-WASI modules. First use downloads the runtime/package; guest network access is
-disabled. Workspace changes still pass the terminal's path, protection, conflict,
-and editor-notification checks. Wasmer receives no provider keys or filesystem
-handles, and its package cache is separate from AI state. Native processes,
-arbitrary package installation, and a server filesystem remain unavailable.
-The agent can discover project tool aliases with `wasmer tools` and prefetch packages
-without guest execution using `wasmer prepare`. Aliases and default arguments
-live in workspace `.syntaxis/wasmer.json`; see the Wasmer guide for its schema.
+`bash` executes commands in the same local Linux guest as the terminal; see
+[Linux execution](#linux-execution) and [Unkernel](browser-unkernel.md). Networking
+requires explicit workspace configuration. Provider keys are not passed to Linux.
 The agent is told these limits. It stops after 20 turns per prompt, and response/event limits
 also apply. Pi's tool transcript is retained when continuing or branching chats.
 Completed and failed tool rows show Pi's recorded execution time when available;
@@ -147,7 +139,8 @@ Tool arguments use Pi's JSON Schema validator, with positive line offsets and
 limits and a maximum of 100 replacements per edit batch. Browser runs do not
 enable the full coding agent's background cache warming.
 
-The full coding-agent CLI, server extensions, session compaction, and background
+The browser AI adapter still uses the Pi library loop. The full coding-agent CLI,
+server extensions, session compaction, and background
 execution are not emulated. Leaving the chat cancels its browser agent run.
 The browser catalog remains chat-only even though Pi also supports image
 generation and classifier models. Built-in MCP and codemode belong to the full
@@ -172,3 +165,21 @@ Regression coverage lives in
 `autoresearch/browser-smoke.mjs` flow. Provider requests in these tests are mocked;
 no real credentials or paid model calls are needed. Follow AGENTS.md's approval
 requirement before running the validation workflow.
+
+## Linux execution
+
+The browser `bash` tool now executes `sh -c` inside the same unkernel Linux guest
+as interactive terminals. It starts in `/workspace`, a live mount of the editor's
+active directory, with a 120-second execution limit and 2 MiB per output stream.
+Commands can modify `.git` and generated directories. File writes are published
+through the workspace event bus and retain the editor's dirty-buffer/save checks.
+Cancellation stops the process; already completed writes remain, as with the server.
+The former whole-workspace snapshot/rollback and Wasmer ten-second guest limit no
+longer apply to this path. Independent shell calls do not share shell variables or
+current directories; installed packages and guest disk files persist.
+
+Guest networking is disabled unless the workspace explicitly configures a Wisp
+relay. This does not change direct browser provider requests, API key persistence,
+OAuth support, or the foreground agent lifecycle. Provider keys are not injected
+into guest environment variables or files. See [Unkernel](browser-unkernel.md) for
+configuration, filesystem limits and acceptance evidence.

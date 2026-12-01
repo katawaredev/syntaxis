@@ -20,6 +20,14 @@ const indexStats = new Map();
 let observedWorkspaceRevision;
 let forceWorktreeScan = false;
 
+// Native Git in the browser's Linux guest shares this same .git directory.
+// Drop object/index caches after guest mutations before the GUI queries it.
+globalThis.addEventListener?.("syntaxis-unkernel-changes", () => {
+  cache = {};
+  indexStats.clear();
+  forceWorktreeScan = true;
+});
+
 function fsError(code, path, message) {
   const error = new Error(`${message}: ${path}`);
   error.code = code;
