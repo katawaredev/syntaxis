@@ -33,7 +33,13 @@ test("bootstrap, CI and deployment use the managed tool versions", async () => {
     expect(workflow.replaceAll("'", '"')).toContain(`version: "${version("cargo-binstall")}"`);
     expect(workflow).toContain(`dioxus-cli@${version("cargo:dioxus-cli")}`);
   }
-  expect(android).toContain(`toolchain: ${version("rust")}`);
+  const androidBackendSteps = Bun.YAML.parse(android).jobs.backend.steps;
+  const readToolchain = androidBackendSteps.find((step) => step.id === "rust-toolchain");
+  const setupRust = androidBackendSteps.find((step) =>
+    step.uses?.startsWith("dtolnay/rust-toolchain@"),
+  );
+  expect(readToolchain?.run).toContain('open("rust-toolchain.toml", "rb")');
+  expect(setupRust?.with?.toolchain).toBe("${{ steps.rust-toolchain.outputs.channel }}");
   expect(android).toContain(`node-version: '${version("node")}'`);
   const primitiveRevisions = new Set();
   for await (const path of new Bun.Glob("crates/*/Cargo.toml").scan({ cwd: root })) {
