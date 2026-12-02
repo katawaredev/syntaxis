@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.14.0](https://github.com/katawaredev/syntaxis/compare/v0.13.0...v0.14.0) (2026-12-02)
+
+
+### Features
+
+* **browser:** unkernel support ([2e511b5](https://github.com/katawaredev/syntaxis/commit/2e511b5a5520a4d5239027cad32ff88fadf6c531))
+
+
+### Bug Fixes
+
+* **ci:** repair Android release tests and Rust target setup ([#27](https://github.com/katawaredev/syntaxis/issues/27)) ([2970daa](https://github.com/katawaredev/syntaxis/commit/2970daaac57fab87670fbc32e24973dc174386b5))
+
 ## [0.13.0](https://github.com/katawaredev/syntaxis/compare/v0.12.0...v0.13.0) (2026-10-06)
 
 
