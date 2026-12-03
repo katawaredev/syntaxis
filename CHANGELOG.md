@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.15.0](https://github.com/katawaredev/syntaxis/compare/v0.14.0...v0.15.0) (2026-12-03)
+
+
+### Features
+
+* migrate pi to unkernel ([f772368](https://github.com/katawaredev/syntaxis/commit/f772368c37bd4a439838d928d34e82ef2ada685f))
+
 ## [0.14.0](https://github.com/katawaredev/syntaxis/compare/v0.13.0...v0.14.0) (2026-12-02)
 
 
