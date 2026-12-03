@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.15.1](https://github.com/katawaredev/syntaxis/compare/v0.15.0...v0.15.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **browser:** add help command ([6a18cda](https://github.com/katawaredev/syntaxis/commit/6a18cda4c9e3f47c3be3518cb62b8c6d72fa6329))
+
 ## [0.15.0](https://github.com/katawaredev/syntaxis/compare/v0.14.0...v0.15.0) (2026-12-03)
 
 
