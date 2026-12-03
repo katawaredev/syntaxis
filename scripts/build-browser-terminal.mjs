@@ -26,6 +26,7 @@ const cacheKey = createHash("sha256")
   .update(
     readFileSync(resolve(root, "crates/runtime-browser/bridge-src/terminal/language-transport.js")),
   )
+  .update(readFileSync(resolve(root, "crates/runtime-browser/bridge-src/terminal/toolchains.mjs")))
   .update(readFileSync(resolve(root, "scripts/build-browser-unkernel.mjs")))
   .update(readFileSync(manifest))
   .update(readFileSync(lockfile))

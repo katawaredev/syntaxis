@@ -10,6 +10,7 @@ use super::session::{duplicate_session_name_error, update_session_size};
 mod connection;
 mod dialogs;
 mod mobile;
+mod network;
 
 use crate::TerminalPorts;
 use connection::{TerminalConnectionOptions, TerminalConnectionState, use_terminal_connection};
@@ -287,7 +288,10 @@ fn RemoteTerminal(
         ConnectionState::Reconnecting { attempt, .. } => {
             format!("Reconnecting · attempt {attempt}/{MAX_RECONNECT_ATTEMPTS}")
         }
-        ConnectionState::Ready => "Remote PTY · encrypted only when served over HTTPS".into(),
+        ConnectionState::Ready => ports
+            .transport()
+            .map_or("Connected", |transport| transport.ready_label())
+            .into(),
         ConnectionState::Failed(_) => "Disconnected".into(),
     };
     let name_validation_error = duplicate_session_name_error(&new_name(), &sessions());
@@ -494,6 +498,9 @@ fn RemoteTerminal(
                         disabled: !connection_ready,
                         onclick: move |_| open_new_terminal_dialog.call(()),
                     }
+                    if !embedded && ports.network().is_some() {
+                        network::TerminalNetworkControl {}
+                    }
                     RunCommandMenu {
                         commands: run_commands(),
                         open: quick_menu,
@@ -642,6 +649,7 @@ fn RemoteTerminal(
                     },
                     ConnectionState::Ready if selected.is_none() => rsx! {
                         TerminalEmptyState {
+                            description: "Create a terminal in this workspace.",
                             on_new: move |()| open_new_terminal_dialog.call(()),
                         }
                     },

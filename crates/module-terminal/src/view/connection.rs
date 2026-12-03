@@ -120,9 +120,7 @@ async fn run_connection(
             return;
         };
         let connect = transport.connect(&workspace).fuse();
-        let connect_timeout =
-            dioxus_sdk_time::sleep(std::time::Duration::from_secs(HEARTBEAT_INTERVAL_SECONDS))
-                .fuse();
+        let connect_timeout = dioxus_sdk_time::sleep(transport.connect_timeout()).fuse();
         pin_mut!(connect, connect_timeout);
         let socket = match select(connect, connect_timeout).await {
             Either::Left((result, _)) => match result {

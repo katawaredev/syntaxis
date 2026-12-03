@@ -9,6 +9,8 @@ Keep the Pi AI, agent-core, schema and coding-agent pins aligned in `package.jso
 Docker and Android packaging derive the CLI pin from that file. Updating the repo
 does not update an existing host installation; `SYNTAXIS_PI_COMMAND` selects its
 executable. Avoid changing the user's global Pi while updating project packages.
+The browser terminal uses the CLI pin for its first installation in each guest.
+Review the bundled Pi license in `scripts/licenses/pi.LICENSE` when changing that pin.
 
 To exercise the repository's pinned CLI locally after `bun install`, use
 `SYNTAXIS_PI_COMMAND="$PWD/node_modules/.bin/pi" just serve-server`.
@@ -77,6 +79,7 @@ writes or external actions without proven idempotency. Crash tests must cover th
 gap between a side effect and its checkpoint. Browser persistence cannot keep an
 agent running after the tab closes.
 
-A full Pi CLI inside Wasmer would also need a separate credential/session policy,
-RPC bridge and explicit network transport. Keep the current browser library loop
-and optional workspace executor until those are actual requirements.
+The browser terminal installs the CLI in unkernel from a static toolchain asset.
+Its provider requests use the workspace's configured Wisp relay. Persistent guest
+settings and sessions belong to that CLI. The
+browser AI panel continues to use the library loop and its in-memory credentials.

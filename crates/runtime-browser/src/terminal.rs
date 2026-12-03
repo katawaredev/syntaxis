@@ -4,7 +4,8 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use syntaxis_app_contracts::{AppError, AppErrorCode, ErrorSource, RetryAdvice, WorkspaceEventBus};
 use syntaxis_module_terminal::{
-    TerminalCommandResult, TerminalCommandRunnerPort, TerminalCommandsPort,
+    TerminalCommandResult, TerminalCommandRunnerPort, TerminalCommandsPort, TerminalNetworkPort,
+    TerminalNetworkSettings,
 };
 use syntaxis_terminal::{RunCommand, justfile_commands, makefile_commands, package_json_commands};
 use syntaxis_workspace::{EntryKind, RelativePath, WorkspaceFiles, WorkspaceRecord};
@@ -20,6 +21,27 @@ const MAX_COMMAND_MANIFEST_BYTES: u64 = 512 * 1024;
 #[derive(Clone)]
 pub struct BrowserTerminalAdapter {
     pub(super) events: WorkspaceEventBus,
+}
+
+#[derive(Deserialize)]
+struct NetworkSettings {
+    relay: String,
+    demo: Option<String>,
+}
+
+#[async_trait(?Send)]
+impl TerminalNetworkPort for BrowserTerminalAdapter {
+    async fn load(&self) -> Result<TerminalNetworkSettings, AppError> {
+        let settings: NetworkSettings = kernel::request("networkSettings", [] as [&str; 0]).await?;
+        Ok(TerminalNetworkSettings {
+            relay: settings.relay,
+            demo: settings.demo,
+        })
+    }
+
+    async fn save(&self, relay: &str) -> Result<String, AppError> {
+        kernel::request("saveRelay", [relay]).await
+    }
 }
 
 impl BrowserTerminalAdapter {

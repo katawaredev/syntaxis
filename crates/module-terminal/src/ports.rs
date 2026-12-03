@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use async_trait::async_trait;
 use syntaxis_app_contracts::{AppError, PortHandle};
 use syntaxis_terminal::{ClientMessage, RunCommand, ServerMessage, SessionId};
@@ -31,6 +33,14 @@ pub trait TerminalRendererPort: Send + Sync {
 /// Optional interactive-session transport selected by the runtime.
 #[async_trait(?Send)]
 pub trait TerminalTransportPort: Send + Sync {
+    fn connect_timeout(&self) -> Duration {
+        Duration::from_secs(10)
+    }
+
+    fn ready_label(&self) -> &'static str {
+        "Remote PTY · encrypted only when served over HTTPS"
+    }
+
     async fn connect(
         &self,
         workspace: &WorkspaceRecord,
@@ -71,6 +81,19 @@ pub trait TerminalSessionPort: Send + Sync {
     ) -> Result<(), AppError>;
 }
 
+/// Browser-local guest networking preferences.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TerminalNetworkSettings {
+    pub relay: String,
+    pub demo: Option<String>,
+}
+
+#[async_trait(?Send)]
+pub trait TerminalNetworkPort: Send + Sync {
+    async fn load(&self) -> Result<TerminalNetworkSettings, AppError>;
+    async fn save(&self, relay: &str) -> Result<String, AppError>;
+}
+
 /// Bounded result of one browser-local command execution.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TerminalCommandResult {
@@ -105,6 +128,7 @@ pub struct TerminalPorts {
     session: Option<PortHandle<dyn TerminalSessionPort>>,
     command_runner: Option<PortHandle<dyn TerminalCommandRunnerPort>>,
     renderer: Option<PortHandle<dyn TerminalRendererPort>>,
+    network: Option<PortHandle<dyn TerminalNetworkPort>>,
 }
 
 impl TerminalPorts {
@@ -172,6 +196,16 @@ impl TerminalPorts {
 
     pub fn renderer(&self) -> Option<&PortHandle<dyn TerminalRendererPort>> {
         self.renderer.as_ref()
+    }
+
+    #[must_use]
+    pub fn with_network(mut self, network: PortHandle<dyn TerminalNetworkPort>) -> Self {
+        self.network = Some(network);
+        self
+    }
+
+    pub fn network(&self) -> Option<&PortHandle<dyn TerminalNetworkPort>> {
+        self.network.as_ref()
     }
 
     /// Verifies capability combinations that the shared controller relies on.

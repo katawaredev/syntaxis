@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use async_trait::async_trait;
 use dioxus::prelude::document;
 use futures::lock::Mutex;
@@ -15,6 +17,15 @@ struct KernelSocket {
 
 #[async_trait(?Send)]
 impl TerminalTransportPort for BrowserTerminalAdapter {
+    fn connect_timeout(&self) -> Duration {
+        // A cold connection loads the Linux assets and boots the guest.
+        Duration::from_secs(120)
+    }
+
+    fn ready_label(&self) -> &'static str {
+        "Local Linux terminal"
+    }
+
     async fn connect(
         &self,
         workspace: &WorkspaceRecord,

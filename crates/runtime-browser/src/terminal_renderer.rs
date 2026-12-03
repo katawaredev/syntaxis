@@ -113,6 +113,11 @@ impl TerminalRendererPort for BrowserTerminalRenderer {
                     throw new Error("Terminal renderer is unavailable or incompatible");
                 }
                 await window.SyntaxisTerminalBridge.mount(id);
+                const container = document.getElementById(id);
+                if (!window.matchMedia("(pointer: coarse)").matches &&
+                    (document.activeElement === document.body || document.activeElement === container)) {
+                    container?.querySelector(".xterm-helper-textarea")?.focus({ preventScroll: true });
+                }
             } catch (error) {
                 window.dispatchEvent(new CustomEvent("syntaxis-terminal", {
                     detail: { kind: "error", id, message: String(error?.message ?? error) },

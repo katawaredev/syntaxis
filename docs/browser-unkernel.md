@@ -8,14 +8,39 @@ their existing native execution paths.
 ## Getting started
 
 Run `just serve-browser`, open a workspace and create a terminal. The first use
-loads the kernel and Alpine image from the app's own static assets. Commands start
-in `/workspace`, a live mount of the directory used by the editor and Git toolbar.
+loads the kernel and Alpine image from the app's own static assets. The terminal
+allows up to two minutes for a cold connection. Commands start in `/workspace`,
+a live mount of the directory used by the editor and Git toolbar.
 Normal shell syntax, interactive stdin, resize, Ctrl-C and concurrent terminals
 are available. Up to sixteen terminals can be open. Navigation detaches the UI;
 the processes continue while the page and its worker remain alive.
 
-Networking is disabled by default. To install tools or use networked native Git,
-create `.syntaxis/unkernel.json` in the workspace, then reload:
+Git is installed when the guest first starts. Local commands such as
+`git status`, `git diff` and `git commit` work without guest networking.
+Use larger toolchains directly:
+
+```sh
+node -e 'console.log(process.version)'
+python3 -c 'print("hello")'
+```
+
+When a bundled command such as `node`, `npm`, `npx`, `python3` or `pip3`
+is missing, its first invocation installs the toolchain and runs that command
+with the original arguments. The app serves each toolchain as a ZIP of Alpine
+packages and signed indexes. Installation uses a temporary read-only mount and
+requires no relay. Installed binaries take precedence and persist for that
+workspace. You can preinstall a bundle with `syntaxis-install node` or
+`syntaxis-install python`.
+
+To download other packages, use package registries, or run remote Git commands
+from the terminal, open the cog in the browser terminal toolbar. Enter your
+trusted Wisp relay's `wss://` URL, save, and reload. The browser remembers the
+choice across workspaces on this site. A saved blank URL uses the site's demo
+relay when the site has configured one. Otherwise it turns guest networking off.
+
+The browser falls back to the workspace's `.syntaxis/unkernel.json` until a
+relay preference has been saved locally. Workspace configurations can
+contain both a relay and a memory setting:
 
 ```json
 {
@@ -26,17 +51,17 @@ create `.syntaxis/unkernel.json` in the workspace, then reload:
 
 Both fields are optional. `memoryMiB` accepts 128–2048; the default is 512 with
 256/128 MiB allocation fallbacks. The configuration is limited to 8 KiB and rejects
-unknown fields, non-TLS relay URLs and embedded credentials. No public/default
-relay is silently selected. A relay forwards guest traffic and sees destinations
+unknown fields. Relay URLs use `wss://` and exclude embedded credentials.
+Guest networking is off by default on deployments without a demo relay.
+A relay forwards guest traffic and sees destinations
 and unencrypted traffic; HTTPS remains encrypted between the guest and destination.
 The default unkernel.dev relay is not assumed to accept Syntaxis's origin.
 
 With a configured relay, for example:
 
 ```sh
-sudo apk add git nodejs python3
-git --version
-node -e 'console.log(process.platform, process.arch)'
+sudo apk add jq
+sudo apk add nodejs npm
 git clone https://github.com/katawaredev/syntaxis.git
 ```
 
@@ -74,11 +99,20 @@ directory cannot provide. Global packages on the guest disk can use native links
 
 ## AI and language servers
 
+Run `pi` in the browser terminal to start the real Pi coding agent in
+`/workspace`. On first use, the terminal installs the repository's pinned
+Pi package and Node.js if needed from the app's toolchain assets. The command
+forwards its arguments and uses Pi's native terminal interface. Run `pi --version`
+to check the installation or `syntaxis-install pi` to install ahead of time.
+Pi and its own settings, credentials and sessions persist on the guest disk.
+Set up providers inside Pi. Provider requests require guest networking, and
+OAuth support depends on the provider's login flow reaching the guest.
+Scripts and tools running as the guest user can access the CLI's saved credentials.
+
 Pi's browser libraries and in-memory provider keys remain separate from Linux.
 Its `bash` tool uses the same guest, with a new shell per invocation, a 120-second
-execution timeout and 2 MiB per output stream. Keys are never injected into guest
-environment variables or files. The full Pi CLI/RPC, OAuth and durable agent runs
-are not enabled by this integration.
+execution timeout and 2 MiB per output stream. The built-in chat keeps its own
+sessions and sends its provider keys directly from the browser to the provider.
 
 Install language-server executables on the guest PATH, then retry the editor's
 language service. Supported definitions reuse the shared editor catalog. JSON-RPC
@@ -88,8 +122,11 @@ the adapter does not run project-provided install scripts automatically.
 
 The Git toolbar continues to use isomorphic-git and its own browser credentials;
 native Git can operate on the same `.git` directory from a terminal. Guest changes
-invalidate toolbar caches. The Preview panel remains the bounded static-document
-preview: running dev servers is possible, but iframe routing and WebSocket/HMR
+invalidate toolbar caches. Vercel's [GitHub relay](../apps/browser/README.md#github-relay)
+handles the toolbar's GitHub traffic. Guest commands such as `git clone` and
+`apk add` still require an explicitly configured Wisp relay. The Preview panel
+remains the bounded static-document preview: running dev servers is possible,
+but iframe routing and WebSocket/HMR
 integration are not yet supplied. The SDK's HTTP-to-guest bridge alone is not a
 complete browser-origin/preview transport.
 
@@ -97,8 +134,13 @@ complete browser-origin/preview transport.
 
 Build with `bun run build:browser-terminal`. The builder downloads Alpine through
 the SDK's release-specific size/SHA-256 verification, then stages its image, SDK,
-workers, kernel and license notices together in a Manganis folder asset. Production
-does not fetch distro images from GitHub or unkernel.dev. Hosts need correct
+workers, kernel, toolchains and license notices together in a Manganis folder
+asset. A cold build uses Node.js with JSPI to boot the pinned Alpine image and
+resolve package dependencies against its stable branch's signed repository
+indexes. The package archives and indexes come from Alpine's official mirrors.
+The Pi archive is built from the repository's locked JavaScript dependencies.
+Refer to [Alpine aports](https://gitlab.alpinelinux.org/alpine/aports) for the build
+recipes and source references for packages in each archive. Hosts need correct
 JavaScript/Wasm MIME types and HTTP byte ranges for the image, plus a secure
 context, JSPI and cross-origin isolation:
 

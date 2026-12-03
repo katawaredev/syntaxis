@@ -79,13 +79,26 @@ try {
     if (message.type() === "error") console.error(message.text());
   });
   const sockets = [];
+  const toolchainRequests = [];
+  page.on("request", (request) => {
+    const name = /\/toolchains\/([^/]+)\.(?:zip|tar\.gz)$/.exec(
+      new URL(request.url()).pathname,
+    )?.[1];
+    if (name) toolchainRequests.push(name);
+  });
   const session = await page.createCDPSession();
   await session.send("Network.enable");
   session.on("Network.webSocketCreated", ({ url }) => sockets.push(url));
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
-  const setup = () =>
-    page.evaluate(async () => {
+  const setup = (demoRelay = "") =>
+    page.evaluate(async (demoRelay) => {
       globalThis.SyntaxisUnkernelAssets = "/browser-unkernel-sdk";
+      if (demoRelay) {
+        const meta = document.createElement("meta");
+        meta.name = "syntaxis-demo-wisp";
+        meta.content = demoRelay;
+        document.head.append(meta);
+      }
       const root = await navigator.storage.getDirectory();
       globalThis.__SYNTAXIS_BROWSER_WORKSPACE_ROOT__ = await root.getDirectoryHandle("smoke", {
         create: true,
@@ -94,12 +107,114 @@ try {
       addEventListener("syntaxis-unkernel-changes", (event) =>
         changes.push(...event.detail.changes),
       );
-    });
+    }, demoRelay);
   await setup();
   const execute = (command) =>
     page.evaluate((command) => SyntaxisBrowserKernel.execute("smoke", command), command);
   console.log("Booting real Linux in a browser worker");
   assert.match((await execute("uname -s; uname -m")).stdout, /Linux\naarch64/);
+  assert.match((await execute("git --version")).stdout, /^git version /);
+  const offlineCommit = await execute(
+    "git init -q -b main offline-git && git -C offline-git -c user.name=Smoke -c user.email=smoke@example.invalid commit -q --allow-empty -m offline && git -C offline-git log -1 --format=%s",
+  );
+  assert.equal(offlineCommit.stdout, "offline\n", offlineCommit.stderr);
+  assert.deepEqual(toolchainRequests, ["git"], "Cold boot downloads only Git");
+  assert.notEqual(
+    (await execute("apk info --exists nodejs || apk info --exists python3")).exitCode,
+    0,
+  );
+  const node = await execute(
+    "node -e 'console.log(JSON.stringify(process.argv.slice(1))); process.exit(23)' -- 'two words' '$(false)'; status=$?; readlink -f \"$(command -v node)\"; exit \"$status\"",
+  );
+  assert.equal(node.exitCode, 23, JSON.stringify(node));
+  assert.equal(node.stdout, '["two words","$(false)"]\n/usr/bin/node\n');
+  assert.match(node.stderr, /Installed Node\.js and npm\./);
+  assert.deepEqual(toolchainRequests, ["git", "node"]);
+  const nodeAgain = await execute("command -v node && node --version && npm --version");
+  assert.equal(nodeAgain.exitCode, 0, JSON.stringify(nodeAgain));
+  assert.match(nodeAgain.stdout, /^\/usr\/bin\/node\nv\d+\.\d+\.\d+\n\d+\.\d+\.\d+\n/);
+  assert.equal(nodeAgain.stderr, "");
+  const python = await execute(
+    "python3 -c 'import sys; print(sys.argv[1])' 'two words' && pip3 --version",
+  );
+  assert.equal(python.exitCode, 0, JSON.stringify(python));
+  assert.match(python.stdout, /^two words\npip /);
+  assert.match(python.stderr, /Installed Python and pip\./);
+  assert.deepEqual(toolchainRequests, ["git", "node", "python"]);
+  // Package installation is an interactive-terminal workload; do not impose
+  // the AI command tool's 120-second limit on a cold npm installation.
+  const executeInTerminal = (command) =>
+    page.evaluate(async (command) => {
+      const api = SyntaxisBrowserKernel;
+      const id = await api.connect("smoke");
+      await api.send(id, { type: "hello", version: 2 });
+      await api.receive(id);
+      await api.send(id, {
+        type: "create",
+        size: { columns: 120, rows: 40, pixel_width: 0, pixel_height: 0 },
+      });
+      const { session } = await api.receive(id);
+      await api.send(id, { type: "attach", session_id: session.id });
+      await api.send(id, {
+        type: "write",
+        session_id: session.id,
+        data: Array.from(
+          new TextEncoder().encode(`${command}; printf '\\nSYNTAXIS_EXIT:%s\\n' "$?"\n`),
+        ),
+      });
+      let stdout = "";
+      try {
+        while (true) {
+          const message = await api.receive(id);
+          if (message.type !== "output") continue;
+          stdout = (stdout + new TextDecoder().decode(new Uint8Array(message.data))).slice(-65536);
+          const exit = /\r?\nSYNTAXIS_EXIT:(\d+)\r?\n/.exec(stdout);
+          if (exit) return { stdout, exitCode: Number(exit[1]) };
+        }
+      } finally {
+        await api.send(id, { type: "close", session_id: session.id });
+        api.disconnect(id);
+      }
+    }, command);
+  console.log("Installing and running the real Pi CLI without guest networking");
+  const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+  const piVersion = manifest.devDependencies["@earendil-works/pi-coding-agent"];
+  const pi = await executeInTerminal('pi --version && readlink -f "$(command -v pi)"');
+  assert.equal(pi.exitCode, 0, JSON.stringify(pi));
+  assert.ok(pi.stdout.includes(piVersion), JSON.stringify(pi));
+  assert.match(pi.stdout, /\/home\/user\/\.local\/share\/syntaxis-pi\/lib\/node_modules\//);
+  assert.match(pi.stdout, /Installed Pi\./);
+  const installedPi = await execute("pi --version");
+  assert.equal(installedPi.exitCode, 0, JSON.stringify(installedPi));
+  assert.equal(installedPi.stdout.trim(), piVersion);
+  assert.equal(installedPi.stderr, "");
+  const interactivePi = await executeInTerminal(
+    "PI_STARTUP_BENCHMARK=1 timeout 45 pi --offline --no-session --no-extensions --no-skills --no-prompt-templates",
+  );
+  assert.equal(interactivePi.exitCode, 0, JSON.stringify(interactivePi));
+  assert.ok(interactivePi.stdout.includes(`v${piVersion}`), JSON.stringify(interactivePi));
+  const rpc = await execute(`PI_SKIP_VERSION_CHECK=1 PI_OFFLINE=1 node --input-type=module - <<'JS'
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+const child = spawn("pi", ["--mode", "rpc", "--no-session", "--no-extensions", "--no-skills", "--no-prompt-templates"]);
+child.stderr.pipe(process.stderr);
+const lines = createInterface({ input: child.stdout });
+const timeout = setTimeout(() => {
+process.exitCode = 1;
+child.kill();
+}, 20_000);
+lines.on("line", (line) => {
+const message = JSON.parse(line);
+if (message.id !== "smoke") return;
+console.log(line);
+clearTimeout(timeout);
+child.kill();
+});
+child.stdin.write('{"id":"smoke","type":"get_state"}\\n');
+JS`);
+  assert.equal(rpc.exitCode, 0, JSON.stringify(rpc));
+  assert.equal(JSON.parse(rpc.stdout).success, true);
+  assert.deepEqual(toolchainRequests, ["git", "node", "python", "pi"]);
   assert.equal(
     await page.evaluate(async () => {
       for await (const name of (await navigator.storage.getDirectory()).keys())
@@ -208,6 +323,17 @@ try {
   await setup();
   assert.equal((await execute("cat /home/user/persistent-smoke")).stdout, "saved");
   assert.equal((await execute("cat editor.txt")).stdout, "from editor");
+  const persistentTools = await execute(
+    "git --version && node --version && python3 --version && pi --version && syntaxis-install node",
+  );
+  assert.equal(persistentTools.exitCode, 0, JSON.stringify(persistentTools));
+  assert.match(persistentTools.stdout, /Node\.js and npm toolchain is already installed\./);
+  assert.ok(persistentTools.stdout.includes(piVersion));
+  assert.deepEqual(
+    toolchainRequests,
+    ["git", "node", "python", "pi"],
+    "Installed tools survive reload",
+  );
   const second = await browser.newPage();
   await second.goto(page.url());
   const locked = await second.evaluate(async () => {
@@ -271,65 +397,40 @@ try {
       ],
       { stdio: "ignore" },
     );
-    relay = createHttpsServer({
-      key: await readFile(join(tlsDirectory, "key.pem")),
-      cert: await readFile(join(tlsDirectory, "cert.pem")),
-    });
+    relay = createHttpsServer(
+      {
+        key: await readFile(join(tlsDirectory, "key.pem")),
+        cert: await readFile(join(tlsDirectory, "cert.pem")),
+      },
+      (request, response) =>
+        response
+          .writeHead(request.url === "/health" ? 200 : 404, {
+            "Cross-Origin-Resource-Policy": "cross-origin",
+          })
+          .end(),
+    );
     relay.on("upgrade", (req, socket, head) => {
       relayConnections++;
       wisp.routeRequest(req, socket, head);
     });
     await new Promise((resolve) => relay.listen(0, "127.0.0.1", resolve));
-    await page.evaluate(async (port) => {
-      const dir = await __SYNTAXIS_BROWSER_WORKSPACE_ROOT__.getDirectoryHandle(".syntaxis", {
-        create: true,
-      });
-      const file = await dir.getFileHandle("unkernel.json", { create: true });
-      const writer = await file.createWritable();
-      await writer.write(JSON.stringify({ wisp: `wss://127.0.0.1:${port}/` }));
-      await writer.close();
-    }, relay.address().port);
+    const demoRelay = `wss://127.0.0.1:${relay.address().port}/wisp/`;
     await page.reload();
-    await setup();
-    console.log(
-      "Installing native Git and Node through the explicitly configured local Wisp relay",
-    );
-    // Package installation is an interactive-terminal workload; do not impose
-    // the AI command tool's 120-second limit on a cold npm installation.
-    const installed = await page.evaluate(async () => {
-      const api = SyntaxisBrowserKernel;
-      const id = await api.connect("smoke");
-      await api.send(id, { type: "hello", version: 2 });
-      await api.receive(id);
-      await api.send(id, {
-        type: "create",
-        size: { columns: 120, rows: 40, pixel_width: 0, pixel_height: 0 },
-      });
-      const { session } = await api.receive(id);
-      await api.send(id, { type: "attach", session_id: session.id });
-      const command =
-        "sudo sh -c 'sed s,/main,/community, /etc/apk/repositories > /tmp/community; cat /tmp/community >> /etc/apk/repositories' && sudo apk add git nodejs npm && sudo npm install --prefix /usr/local -g --ignore-scripts vscode-langservers-extracted@4.10.0";
-      await api.send(id, {
-        type: "write",
-        session_id: session.id,
-        data: Array.from(
-          new TextEncoder().encode(`${command}; printf '\\nSYNTAXIS_EXIT:%s\\n' "$?"\n`),
-        ),
-      });
-      let stdout = "";
-      try {
-        while (true) {
-          const message = await api.receive(id);
-          if (message.type !== "output") continue;
-          stdout = (stdout + new TextDecoder().decode(new Uint8Array(message.data))).slice(-65536);
-          const exit = /\r?\nSYNTAXIS_EXIT:(\d+)\r?\n/.exec(stdout);
-          if (exit) return { stdout, exitCode: Number(exit[1]) };
-        }
-      } finally {
-        await api.send(id, { type: "close", session_id: session.id });
-        api.disconnect(id);
-      }
+    await setup(demoRelay);
+    assert.deepEqual(await page.evaluate(() => SyntaxisBrowserKernel.networkSettings()), {
+      relay: "",
+      demo: demoRelay,
     });
+    assert.equal(
+      await page.evaluate(async () => (await SyntaxisBrowserKernel.status("smoke")).network),
+      demoRelay,
+    );
+    console.log(
+      "Installing an Alpine package and a language server through the default Wisp relay",
+    );
+    const installed = await executeInTerminal(
+      "sudo apk add jq && jq --version && sudo npm install --prefix /usr/local -g --ignore-scripts vscode-langservers-extracted@4.10.0",
+    );
     assert.equal(installed.exitCode, 0, JSON.stringify(installed));
     const native = await execute(
       'git init -b main native; cd native; git config user.name Smoke; git config user.email smoke@example.invalid; printf tracked > tracked.txt; git add tracked.txt; git commit -m initial; git status --porcelain; node --max-old-space-size=128 -e \'require("fs").writeFileSync("node.txt","native-node")\'',
@@ -388,7 +489,7 @@ try {
       JSON.stringify(languageServer),
     );
     assert.ok(relayConnections > 0);
-    assert.ok(sockets.every((url) => url === `wss://127.0.0.1:${relay.address().port}/`));
+    assert.ok(sockets.every((url) => url === demoRelay));
     assert.deepEqual(errors, []);
     console.log(
       "Native Git commit, Node file access, cloning Syntaxis and real JSON language server initialization passed",

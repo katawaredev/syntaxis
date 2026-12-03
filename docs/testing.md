@@ -81,8 +81,13 @@ checks and editor notifications. See [Architecture](architecture.md) and the
 boots real Alpine in a Chromium worker under production isolation/CSP. It covers
 live OPFS reads/writes, Unicode, rename/delete, change events, executable modes,
 explicit link failure, interactive PTYs/reconnection, cancellation and guest disk
-persistence across reload. `UNKERNEL_NETWORK_SMOKE=1 bun run autoresearch:unkernel-smoke`
-adds a temporary loopback TLS Wisp relay, native Git/Node installation, commits,
-cloning Syntaxis into the shared workspace and a real JSON language-server handshake.
+persistence across reload. It also checks an offline Git commit, first-use
+Node.js and Python installation with argument forwarding, and the pinned Pi CLI
+starting in a terminal and answering an RPC request without credentials or a relay.
+The installed toolchains are checked again after reload.
+`UNKERNEL_NETWORK_SMOKE=1 bun run autoresearch:unkernel-smoke` adds a temporary
+loopback TLS Wisp relay as the deployment default. It exercises Alpine and npm
+package downloads, cloning Syntaxis into the shared workspace, and a real JSON
+language-server handshake while the browser relay preference is blank.
 Only this test's self-signed relay certificate bypasses browser verification.
 The harness uses network access and `openssl`; it does not send AI provider keys.

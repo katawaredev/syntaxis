@@ -210,10 +210,9 @@ async function mount(id) {
     },
   });
   fit();
-  requestAnimationFrame(() => {
-    if (instances.get(id)?.term !== term) return;
-    emit("ready", id);
-  });
+  // The terminal can receive data as soon as it is mounted, even when a tab
+  // is not painting. Fitting still waits for layout on the next frame.
+  emit("ready", id);
 }
 
 function write(id, data) {

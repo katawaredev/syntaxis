@@ -53,11 +53,11 @@ pub(crate) async fn update_pi(
     let workspace = crate::workspace::api::server::workspace_by_id(&workspace_id).await?;
     let output = run_pi(&workspace.root, &["update", "--all", "--no-approve"], false).await?;
     let version = verify_pi_integration(Path::new(&workspace.root)).await?;
-    let updated_skills = update_tracked_pi_skills(Path::new(&workspace.root)).await?;
-    let skill_message = match updated_skills {
-        0 => "No tracked skills.sh skills needed refreshing.".to_owned(),
-        1 => "Refreshed 1 tracked skills.sh skill.".to_owned(),
-        count => format!("Refreshed {count} tracked skills.sh skills."),
+    let skill_message = match update_tracked_pi_skills(Path::new(&workspace.root)).await {
+        Ok(0) => "No tracked skills.sh skills needed refreshing.".to_owned(),
+        Ok(1) => "Refreshed 1 tracked skills.sh skill.".to_owned(),
+        Ok(count) => format!("Refreshed {count} tracked skills.sh skills."),
+        Err(error) => format!("Could not finish refreshing tracked skills.sh skills. {error}"),
     };
     Ok(PiOperationResult {
         message: if output.is_empty() {

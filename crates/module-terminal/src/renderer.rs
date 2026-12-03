@@ -131,6 +131,7 @@ pub fn XtermRenderer(
     let element_id = format!("xterm-{}", session_id.0);
     let mut last_sequence = use_signal(|| 0_u64);
     let mut renderer = use_signal(|| None::<PortHandle<dyn TerminalRendererSession>>);
+    let mut ready = use_signal(|| false);
     use_effect({
         let element_id = element_id.clone();
         let port = ports.renderer().cloned();
@@ -164,7 +165,10 @@ pub fn XtermRenderer(
                             pixel_width,
                             pixel_height,
                         }),
-                        TerminalRendererEvent::Ready => on_ready.call(()),
+                        TerminalRendererEvent::Ready => {
+                            ready.set(true);
+                            on_ready.call(());
+                        }
                         TerminalRendererEvent::ActionResult {
                             action,
                             ok,
@@ -201,6 +205,12 @@ pub fn XtermRenderer(
     use_effect({
         let session_id = session_id.clone();
         move || {
+            if !ready() {
+                return;
+            }
+            let Some(renderer) = renderer() else {
+                return;
+            };
             let output = output.read();
             let Some(output) = output.as_ref() else {
                 return;
@@ -220,17 +230,18 @@ pub fn XtermRenderer(
                 return;
             }
             last_sequence.set(newest);
-            if let Some(renderer) = renderer() {
-                spawn(async move {
-                    if let Err(problem) = renderer.write(data).await {
-                        on_error.call(problem.message);
-                    }
-                });
-            }
+            spawn(async move {
+                if let Err(problem) = renderer.write(data).await {
+                    on_error.call(problem.message);
+                }
+            });
         }
     });
     use_effect({
         move || {
+            if !ready() {
+                return;
+            }
             let Some(command) = command() else {
                 return;
             };

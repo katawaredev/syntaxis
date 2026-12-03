@@ -1,0 +1,213 @@
+import { unzipSync } from "fflate";
+
+export const TOOLCHAINS = {
+  git: { label: "Git", packages: ["git"], repositories: ["main"] },
+  node: {
+    label: "Node.js and npm",
+    packages: ["nodejs", "npm"],
+    repositories: ["main", "community"],
+  },
+  python: {
+    label: "Python and pip",
+    packages: ["python3", "py3-pip"],
+    repositories: ["main", "community"],
+  },
+};
+export const APK_ARCH = "aarch64";
+export const APK_INDEX = "APKINDEX.tar.gz";
+export const MAX_TOOLCHAIN_BYTES = 64 * 1024 * 1024;
+const APK_ENTRY = /^(main|community)\/aarch64\/(APKINDEX\.tar\.gz|[a-zA-Z0-9_.+-]+\.apk)$/;
+
+const commandFallbacks = {
+  node: ["node", "npm", "npx", "node-gyp"],
+  python: ["python", "python3", "pip", "pip3"],
+  pi: ["pi"],
+};
+const piPrefix = "/home/user/.local/share/syntaxis-pi";
+
+async function registerToolchainFallbacks(vm, toolchain) {
+  const profiles = toolchain
+    ? [[toolchain, commandFallbacks[toolchain]]]
+    : Object.entries(commandFallbacks);
+  const commands = profiles.flatMap(([profile, names]) =>
+    names.flatMap((name) => [profile, name, `${profile === "pi" ? piPrefix : "/usr"}/bin/${name}`]),
+  );
+  const setup = String.raw`
+set -eu
+[ -d /usr/lib/kw/bin ] || exit 0
+temp=
+trap 'if [ -n "$temp" ]; then rm -f "$temp"; fi' EXIT
+while [ "$#" -gt 0 ]; do
+  profile=$1
+  name=$2
+  binary=$3
+  shift 3
+  # Unkernel looks here after package binaries and user-installed tools.
+  path=/usr/lib/kw/bin/$name
+  if [ -L "$path" ]; then
+    case $(readlink "$path") in
+      ../shim) ;;
+      "$binary")
+        if [ -x "$binary" ]; then continue; fi
+        ;;
+      *) continue ;;
+    esac
+  elif [ -e "$path" ]; then
+    grep -qxF '# Syntaxis browser toolchain fallback' "$path" || continue
+    [ -x "$binary" ] || continue
+  fi
+  temp=$(mktemp "$path.XXXXXX")
+  if [ -x "$binary" ]; then
+    # Existing shells can have the fallback path cached.
+    ln -sf "$binary" "$temp"
+  else
+    printf '%s\n' '#!/bin/sh' '# Syntaxis browser toolchain fallback' \
+      "if [ ! -x $binary ]; then" \
+      "  /run/kw/bin/syntaxis-install $profile >&2 || exit \$?" \
+      "fi" \
+      "exec $binary \"\$@\"" >"$temp"
+    chmod 755 "$temp"
+  fi
+  mv -f "$temp" "$path"
+  temp=
+done
+`;
+  const result = await vm.exec("sh", ["-c", setup, "sh", ...commands], {
+    cwd: "/",
+    user: "root",
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (result.exitCode !== 0) {
+    throw new Error(`Could not register browser toolchain fallbacks. ${result.stderr.trim()}`);
+  }
+}
+
+async function downloadToolchain(base, archive, label, signal) {
+  const response = await fetch(`${base}/toolchains/${archive}`, { mode: "same-origin", signal });
+  if (!response.ok)
+    throw new Error(`Could not download the ${label} toolchain (HTTP ${response.status}).`);
+  if (Number(response.headers.get("content-length")) > MAX_TOOLCHAIN_BYTES) {
+    throw new Error("Toolchain archive is too large.");
+  }
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (bytes.length > MAX_TOOLCHAIN_BYTES) throw new Error("Toolchain archive is too large.");
+  return bytes;
+}
+
+function unpackAlpinePackages(bytes) {
+  let expanded = 0;
+  return unzipSync(bytes, {
+    filter({ name: path, originalSize }) {
+      expanded += originalSize;
+      if (!APK_ENTRY.test(path) || expanded > MAX_TOOLCHAIN_BYTES) {
+        throw new Error("Invalid toolchain archive.");
+      }
+      return true;
+    },
+  });
+}
+
+async function installToolchain(vm, sdk, base, name, signal) {
+  const { label, packages, repositories } = TOOLCHAINS[name];
+  const offline = ["--no-network", "--repositories-file", "/dev/null"];
+  const options = { cwd: "/", user: "root", signal, maxBuffer: 64 * 1024 };
+  const installed = await vm.exec("apk", [...offline, "info", "--exists", ...packages], options);
+  if (installed.exitCode === 0) return false;
+
+  const files = unpackAlpinePackages(await downloadToolchain(base, `${name}.zip`, label, signal));
+  const filesystem = new sdk.MemoryFs();
+  for (const [path, data] of Object.entries(files)) filesystem.writeFile(`/${path}`, data);
+  const path = "/mnt/syntaxis-toolchain";
+  const mount = await vm.mount(path, filesystem, { readOnly: true });
+  try {
+    const args = [
+      ...offline,
+      ...repositories.flatMap((repository) => ["--repository", `${path}/${repository}`]),
+      "--no-progress",
+      "add",
+      ...packages,
+    ];
+    const result = await vm.exec("apk", args, options);
+    if (result.exitCode !== 0) {
+      throw new Error(
+        `Could not install ${label}. ${result.stderr.trim() || result.stdout.trim()}`,
+      );
+    }
+    await vm.sync();
+    return true;
+  } finally {
+    if (mount.mounted) await mount.unmount();
+  }
+}
+
+async function installPi(vm, sdk, base, signal) {
+  const options = { cwd: "/", signal, maxBuffer: 64 * 1024 };
+  const installed = await vm.exec("test", ["-x", `${piPrefix}/bin/pi`], options);
+  if (installed.exitCode === 0) return false;
+  await installToolchain(vm, sdk, base, "node", signal);
+  await registerToolchainFallbacks(vm, "node");
+  const fs = new sdk.MemoryFs();
+  fs.writeFile("/pi.tar.gz", await downloadToolchain(base, "pi.tar.gz", "Pi", signal));
+  const mount = await vm.mount("/mnt/syntaxis-pi", fs, { readOnly: true });
+  try {
+    const setup = String.raw`
+set -eu
+mkdir -p "$(dirname "$1")"
+stage=$1.installing
+rm -rf "$stage"
+mkdir -m 755 "$stage"
+trap 'rm -rf "$stage"' EXIT
+tar -xzf /mnt/syntaxis-pi/pi.tar.gz -C "$stage"
+test -x "$stage/bin/pi"
+mv -T "$stage" "$1"
+`;
+    const result = await vm.exec("sh", ["-c", setup, "sh", piPrefix], options);
+    if (result.exitCode !== 0) {
+      throw new Error(`Could not install Pi. ${result.stderr.trim() || result.stdout.trim()}`);
+    }
+    await vm.sync();
+    return true;
+  } finally {
+    if (mount.mounted) await mount.unmount();
+  }
+}
+
+export async function prepareToolchains(vm, sdk, base) {
+  await installToolchain(vm, sdk, base, "git", AbortSignal.timeout(90_000));
+
+  let installing = Promise.resolve();
+  await vm.addCommand("syntaxis-install", async ({ args, stdout, signal }) => {
+    const [name] = args;
+    if (args.length === 0 || name === "--help") {
+      return "Usage: syntaxis-install node|python|pi\nGit is included.\n";
+    }
+    if (args.length !== 1 || !Object.hasOwn(commandFallbacks, name)) {
+      throw new Error("Choose a toolchain with syntaxis-install node, python or pi.");
+    }
+
+    const label = name === "pi" ? "Pi" : TOOLCHAINS[name].label;
+    const writer = stdout.getWriter();
+    try {
+      await writer.write(`Checking ${label}…\n`);
+      const operation = installing.then(async () => {
+        signal.throwIfAborted();
+        const deadline = AbortSignal.any([
+          signal,
+          AbortSignal.timeout(name === "pi" ? 180_000 : 90_000),
+        ]);
+        const changed =
+          name === "pi"
+            ? await installPi(vm, sdk, base, deadline)
+            : await installToolchain(vm, sdk, base, name, deadline);
+        await registerToolchainFallbacks(vm, name);
+        return changed;
+      });
+      installing = operation.catch(() => {});
+      const changed = await operation;
+      return changed ? `Installed ${label}.\n` : `The ${label} toolchain is already installed.\n`;
+    } finally {
+      writer.releaseLock();
+    }
+  });
+  await registerToolchainFallbacks(vm);
+}

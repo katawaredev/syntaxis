@@ -78,6 +78,10 @@ Use `just --list` for lower-level tasks. Run tools through `mise run` or `mise e
 shell activation persists between commands.
 
 Prefer `just serve-server [host] [port]` and `just serve-browser [host] [port]`.
+`just serve-browser` and its `just browser` alias omit WebAssembly debug symbols
+to reduce memory use during bundling. For source-level Wasm debugging, run
+`dx serve --package syntaxis-browser --platform web --cross-origin-policy --debug-symbols true`
+after `just build-assets`.
 Old launch names such as `just web` and `just serve-local` have been removed,
 without aliases. Dioxus's `web` target does not select the standalone browser
 runtime. See the [command map](runtimes.md#launch-commands) for launch recipes.

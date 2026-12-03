@@ -139,9 +139,10 @@ Tool arguments use Pi's JSON Schema validator, with positive line offsets and
 limits and a maximum of 100 replacements per edit batch. Browser runs do not
 enable the full coding agent's background cache warming.
 
-The browser AI adapter still uses the Pi library loop. The full coding-agent CLI,
-server extensions, session compaction, and background
-execution are not emulated. Leaving the chat cancels its browser agent run.
+The browser AI panel uses the Pi library loop. For the full coding-agent
+interface, run `pi` in the [browser terminal](browser-unkernel.md#ai-and-language-servers).
+The terminal CLI uses its own guest settings, credentials and sessions.
+Leaving the AI panel cancels its browser agent run.
 The browser catalog remains chat-only even though Pi also supports image
 generation and classifier models. Built-in MCP and codemode belong to the full
 coding agent and are not provided by the browser's `Agent` loop.
@@ -178,8 +179,13 @@ The former whole-workspace snapshot/rollback and Wasmer ten-second guest limit n
 longer apply to this path. Independent shell calls do not share shell variables or
 current directories; installed packages and guest disk files persist.
 
-Guest networking is disabled unless the workspace explicitly configures a Wisp
-relay. This does not change direct browser provider requests, API key persistence,
-OAuth support, or the foreground agent lifecycle. Provider keys are not injected
-into guest environment variables or files. See [Unkernel](browser-unkernel.md) for
-configuration, filesystem limits and acceptance evidence.
+Git is available in the guest by default. Invoking `node`, `npm`, `python3` or
+`pip3` for the first time installs its bundled toolchain when the corresponding
+command is missing. The tools persist for that workspace and install from app
+assets with guest networking disabled.
+Guest network access uses the deployment's default Wisp relay or the custom
+relay selected in the browser terminal's network settings. GitHub traffic
+from the Vercel-hosted Git toolbar uses its own HTTPS relay.
+Provider requests go directly to their endpoints, and API keys remain in browser
+memory. See [Unkernel](browser-unkernel.md) for configuration, filesystem limits
+and acceptance evidence.

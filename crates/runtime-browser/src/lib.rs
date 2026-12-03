@@ -98,6 +98,7 @@ pub fn services() -> AppServices {
                 TerminalPorts::default()
                     .with_commands(terminal.clone())
                     .with_transport(terminal.clone())
+                    .with_network(terminal.clone())
                     .with_renderer(Rc::new(terminal_renderer::BrowserTerminalRenderer))
                     .with_command_runner(terminal),
             )

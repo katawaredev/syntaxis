@@ -26,7 +26,7 @@ pub fn GitConnectionForm() -> Element {
         details { class: "rounded-md border border-border p-3 text-xs",
             summary { class: "cursor-pointer font-medium", "Git connection settings" }
             div { class: "mt-3 grid gap-3",
-                p { "Settings last until reload. A trusted proxy can read repository traffic and credentials. Leave proxy empty for direct connections; GitHub requires a proxy. Saving replaces this host's settings; an empty token clears its credentials." }
+                p { "Settings last until reload. On Vercel, GitHub uses this site's relay by default. Other hosts connect directly unless you configure a proxy. Relays and proxies can read repository traffic and credentials. Saving replaces this host's settings. An empty token clears its credentials." }
                 Field { control_id: "git-host", label: "Git host (HTTPS)",
                     TextInput { value: origin(), disabled: busy(), oninput: move |event: FormEvent| origin.set(event.value()) }
                 }

@@ -14,9 +14,7 @@ dioxus-code-editor = { path = "../code-editor" }
 dioxus-primitives = { git = "https://github.com/DioxusLabs/dioxus-components", rev = "8db95e8d6e024f3181547100ba74724db0793780" }
 dioxus-sdk-time = "0.7.0"
 futures-util = "0.3.34"
-pulldown-cmark = { version = "0.13.6", default-features = false, features = [
-  "html",
-] }
+pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 regex = "1.13.2"
 serde = { version = "1.0.229", features = ["derive"] }
 syntaxis-app-contracts = { path = "../app-contracts" }

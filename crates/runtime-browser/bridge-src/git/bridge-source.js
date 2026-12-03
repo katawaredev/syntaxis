@@ -604,6 +604,10 @@ function network(url) {
   const target = httpsUrl(url);
   const settings = connections.get(target.origin) ?? {};
   const signal = cancellation;
+  const useGitHubRelay =
+    !settings.proxy &&
+    target.origin === "https://github.com" &&
+    globalThis.document?.querySelector('meta[name="syntaxis-github-git"]');
   return {
     url: target.href,
     // Empty overrides any proxy imported in a repository's .git/config.
@@ -611,10 +615,21 @@ function network(url) {
     http: {
       async request(request) {
         signal?.throwIfAborted();
+        let requestUrl = request.url;
+        if (useGitHubRelay) {
+          const upstream = new URL(requestUrl);
+          const relay = new URL("/api/github-git", globalThis.location.origin);
+          relay.searchParams.set("path", upstream.pathname);
+          const service = upstream.searchParams.get("service");
+          if (service) relay.searchParams.set("service", service);
+          requestUrl = relay.href;
+        }
         // Never follow redirects with credentials or browser cookies.
+        let response;
         try {
-          return await http.request({
+          response = await http.request({
             ...request,
+            url: requestUrl,
             signal,
             fetchOptions: {
               credentials: "omit",
@@ -625,9 +640,17 @@ function network(url) {
         } catch {
           signal?.throwIfAborted();
           throw new Error(
-            "Git connection failed. Check the HTTPS URL and trusted CORS proxy in Git connection settings.",
+            useGitHubRelay
+              ? "Could not reach the GitHub relay."
+              : "Git connection failed. Check the HTTPS URL and trusted CORS proxy in Git connection settings.",
           );
         }
+        if (useGitHubRelay && response.statusCode === 413) {
+          throw new Error(
+            "This transfer exceeds the GitHub relay's upload limit. Use a trusted proxy with a larger limit or push from native Git.",
+          );
+        }
+        return response;
       },
     },
     onAuth: () => {

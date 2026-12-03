@@ -57,8 +57,8 @@ rm -rf "$browser_output"
 mkdir -p "$browser_output"
 cp -R "$repository_root/target/dx/syntaxis-browser/release/web/public/." "$browser_output/"
 
-# Keep analytics out of ordinary builds, including local runs of this script.
-if [ "${VERCEL:-}" = "1" ]; then
+# Advertise each optional service only when its deployment config enables it.
+if [ "${VERCEL:-}" = "1" ] || [ -n "${WISP_SERVICE_URL:-}" ]; then
   node --input-type=module - "$browser_output" <<'JS'
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -67,10 +67,24 @@ import { brotliCompressSync, gzipSync } from 'node:zlib';
 const index = join(process.argv[2], 'index.html');
 const html = readFileSync(index, 'utf8');
 if (!html.includes('</head>')) {
-  throw new Error('Cannot inject Vercel Analytics: index.html has no closing head tag');
+  throw new Error('Cannot configure deployment services: index.html has no closing head tag');
 }
-// External, same-origin script works with the existing CSP without inline JS.
-const output = html.replace('</head>', '<script defer src="/_vercel/insights/script.js"></script></head>');
+const head = [];
+if (process.env.VERCEL === '1') {
+  head.push(
+    '<meta name="syntaxis-github-git">',
+    '<script defer src="/_vercel/insights/script.js"></script>',
+  );
+}
+if (process.env.WISP_SERVICE_URL) {
+  const relay = new URL(process.env.WISP_SERVICE_URL);
+  if (relay.href.length > 2048 || relay.protocol !== 'wss:' || relay.username || relay.password || relay.href.includes('#') || relay.href.includes(',')) {
+    throw new Error('WISP_SERVICE_URL must be one wss:// endpoint without credentials or a fragment');
+  }
+  const escaped = relay.href.replaceAll('&', '&amp;').replaceAll('"', '&quot;');
+  head.push(`<meta name="syntaxis-demo-wisp" content="${escaped}">`);
+}
+const output = html.replace('</head>', () => [...head, '</head>'].join('\n'));
 writeFileSync(index, output);
 // Dioxus may emit compressed copies; keep them consistent with the staged HTML.
 for (const [extension, compress] of [['br', brotliCompressSync], ['gz', gzipSync]]) {

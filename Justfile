@@ -273,7 +273,9 @@ server host=default_host port=default_port: (serve-server host port)
 
 # Start the browser-only development server.
 serve-browser host=default_host port=default_port: build-assets
-    dx serve --package syntaxis-browser --platform web --cross-origin-policy --addr "{{ host }}" --port "{{ port }}"
+    CARGO_PROFILE_WASM_DEV_DEBUG=0 dx serve --package syntaxis-browser \
+        --platform web --cross-origin-policy --debug-symbols false \
+        --addr "{{ host }}" --port "{{ port }}"
 
 # Short alias for the browser-only development server.
 browser host=default_host port=default_port: (serve-browser host port)

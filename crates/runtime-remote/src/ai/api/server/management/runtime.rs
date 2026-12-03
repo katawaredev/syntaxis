@@ -23,6 +23,7 @@ pub(super) async fn run_pi(
 ) -> Result<String, ServerFnError> {
     let mut command = tokio::process::Command::new(pi_command());
     command
+        .kill_on_drop(true)
         .args(arguments)
         .current_dir(root)
         .env("NO_COLOR", "1")
@@ -53,42 +54,32 @@ pub(super) fn pi_runtime_module() -> Result<(PathBuf, PathBuf), ServerFnError> {
 
 pub(super) async fn verify_pi_integration(root: &Path) -> Result<String, ServerFnError> {
     let version = pi_version(root).await?;
-    let (node, settings_manager) = settings_manager_module()?;
-    let (_, model_runtime) = pi_runtime_module()?;
-    let script = r"import { readFile } from 'node:fs/promises';
+    let (node, sdk) = pi_sdk_module()?;
+    let script = r"import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-const [settingsPath, runtimePath, agentDir] = process.argv.slice(1);
-const [{ SettingsManager }, { ModelRuntime }] = await Promise.all([
-  import(pathToFileURL(settingsPath).href),
-  import(pathToFileURL(runtimePath).href),
-]);
-if (typeof SettingsManager?.create !== 'function' || typeof ModelRuntime?.create !== 'function') {
-  throw new Error('Pi integration modules do not expose the expected API');
-}
-let settings = {};
+const { SettingsManager, ModelRuntime } = await import(pathToFileURL(process.argv[1]).href);
+const directory = await mkdtemp(join(tmpdir(), 'syntaxis-pi-check-'));
 try {
-  settings = JSON.parse(await readFile(join(agentDir, 'settings.json'), 'utf8'));
-} catch (error) {
-  if (error?.code !== 'ENOENT') throw error;
-}
-const runtime = await ModelRuntime.create({
-  authPath: join(agentDir, 'auth.json'),
-  modelsPath: join(agentDir, 'models.json'),
-  allowModelNetwork: false,
-});
-if (settings.defaultProvider) {
-  const status = runtime.getProviderAuthStatus(settings.defaultProvider);
-  if (!status.configured) throw new Error(`No credentials found for ${settings.defaultProvider}`);
+  SettingsManager.create(directory, directory, { projectTrusted: false });
+  const runtime = await ModelRuntime.create({
+    authPath: join(directory, 'auth.json'),
+    modelsPath: null,
+    allowModelNetwork: false,
+  });
+  if (runtime.getProviders().length === 0) throw new Error('Pi SDK returned no built-in providers');
+} finally {
+  await rm(directory, { recursive: true, force: true });
 }";
     let output = tokio::time::timeout(
         COMMAND_TIMEOUT,
         tokio::process::Command::new(node)
+            .kill_on_drop(true)
             .args(["--input-type=module", "--eval", script])
-            .arg(settings_manager)
-            .arg(model_runtime)
-            .arg(agent_dir(root))
+            .arg(sdk)
             .current_dir(root)
+            .env("PI_OFFLINE", "1")
             .env("NO_COLOR", "1")
             .stdin(Stdio::null())
             .output(),

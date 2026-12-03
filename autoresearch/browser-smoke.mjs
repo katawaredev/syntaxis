@@ -268,6 +268,42 @@ try {
   await page.waitForFunction(() => globalThis.SyntaxisBrowserKernel?.version === 1, {
     timeout: 30_000,
   });
+  await page.evaluate(() => {
+    const meta = document.createElement("meta");
+    meta.name = "syntaxis-demo-wisp";
+    meta.content = "wss://demo-relay.invalid/wisp/";
+    document.head.append(meta);
+  });
+  const networkButton = 'button[aria-label="Terminal network settings"]';
+  const relayInput = "#terminal-wisp-relay";
+  await page.click(networkButton);
+  await page.waitForSelector(`${relayInput}:not([disabled])`);
+  await setInputValue(page, relayInput, "https://not-a-wisp-url.invalid/");
+  await clickButton(page, "Save relay");
+  await page.waitForFunction(() =>
+    document.querySelector("#terminal-wisp-result")?.textContent.includes("Enter one wss://"),
+  );
+  await page.waitForFunction(() =>
+    document.querySelector("#terminal-wisp-help")?.textContent.includes("Leave blank to use"),
+  );
+  await clickButton(page, "Use demo relay");
+  await page.waitForFunction(() => document.querySelector("#terminal-wisp-relay")?.value === "");
+  await setInputValue(page, relayInput, "wss://my-relay.invalid/wisp/");
+  await clickButton(page, "Save relay");
+  await page.waitForFunction(() =>
+    document.querySelector("#terminal-wisp-result")?.textContent.includes("Saved."),
+  );
+  await clickButton(page, "Close");
+  await page.click(networkButton);
+  await page.waitForFunction(
+    () => document.querySelector("#terminal-wisp-relay")?.value === "wss://my-relay.invalid/wisp/",
+  );
+  await setInputValue(page, relayInput, "");
+  await clickButton(page, "Save relay");
+  await page.waitForFunction(() =>
+    document.querySelector("#terminal-wisp-result")?.textContent.includes("Saved."),
+  );
+  await clickButton(page, "Close");
   // Loading the bridge precedes the Linux guest's asynchronous terminal connection.
   await page.waitForSelector('button[aria-label="New terminal"]:not([disabled])', {
     timeout: 120_000,
@@ -276,12 +312,23 @@ try {
   await page.waitForSelector("#terminal-name", { timeout: 30_000 });
   await setInputValue(page, "#terminal-name", "smoke shell");
   await clickButton(page, "Create terminal");
-  await page.waitForSelector(".xterm-helper-textarea", { timeout: 60_000 });
-  await page.focus(".xterm-helper-textarea");
+  await page.waitForFunction(
+    () =>
+      document.activeElement?.matches(".xterm-helper-textarea") &&
+      /\/workspace\s+⇒$/.test(document.querySelector(".xterm-rows")?.textContent?.trim() ?? ""),
+    { timeout: 60_000 },
+  );
   await page.keyboard.type(
     "printf 'terminal-smoke\\n'; printf 'guest persisted' > linux-smoke.txt",
   );
   await page.keyboard.press("Enter");
+  await page.waitForFunction(
+    () =>
+      [...document.querySelectorAll(".xterm-rows > div")].some(
+        (row) => row.textContent?.trim() === "terminal-smoke",
+      ),
+    { timeout: 30_000 },
+  );
   await page.waitForFunction(
     async () => {
       try {

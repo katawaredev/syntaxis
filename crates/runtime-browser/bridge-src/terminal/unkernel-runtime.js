@@ -1,8 +1,10 @@
 import { createWorkspaceFs } from "./workspace-fs.js";
 import { processTransport } from "./language-transport.js";
+import { prepareToolchains } from "./toolchains.mjs";
 
 const ROOT = "/workspace";
 const MAX_OUTPUT = 2 * 1024 * 1024;
+const RELAY_KEY = "syntaxis.browser.terminal.wisp";
 let current;
 let starting = Promise.resolve();
 let activeCommand;
@@ -61,14 +63,34 @@ async function findDiskName(root) {
   }
 }
 
+export function relayUrl(value) {
+  const input = value.trim();
+  if (!input) return "";
+  const url = URL.parse(input);
+  if (
+    input.length > 2048 ||
+    !url ||
+    url.protocol !== "wss:" ||
+    url.username ||
+    url.password ||
+    input.includes("#") ||
+    url.href.includes(",")
+  ) {
+    throw new Error("Enter one wss:// relay URL without a username, password or fragment.");
+  }
+  return url.href;
+}
+
 async function settings(root) {
+  const stored = globalThis.localStorage.getItem(RELAY_KEY);
+  const savedRelay = stored === null ? null : relayUrl(stored);
   let file;
   try {
     file = await (
       await (await root.getDirectoryHandle(".syntaxis")).getFileHandle("unkernel.json")
     ).getFile();
   } catch (error) {
-    if (error.name === "NotFoundError") return {};
+    if (error.name === "NotFoundError") return { wisp: savedRelay || undefined };
     throw error;
   }
   if (file.size > 8192) throw new Error(".syntaxis/unkernel.json exceeds 8 KiB");
@@ -80,19 +102,31 @@ async function settings(root) {
     Object.keys(value).some((key) => !["wisp", "memoryMiB"].includes(key))
   )
     throw new Error("unkernel.json accepts only wisp and memoryMiB");
-  if (value.wisp !== undefined) {
-    const url = new URL(value.wisp);
-    if (url.protocol !== "wss:" || url.username || url.password || url.hash)
-      throw new Error(
-        "The unkernel Wisp endpoint must be a wss:// URL without embedded credentials or a fragment",
-      );
-  }
+  const wisp = savedRelay ?? (value.wisp === undefined ? "" : relayUrl(value.wisp));
   if (
     value.memoryMiB !== undefined &&
     (!Number.isInteger(value.memoryMiB) || value.memoryMiB < 128 || value.memoryMiB > 2048)
   )
     throw new Error("unkernel memoryMiB must be an integer between 128 and 2048");
-  return value;
+  return { memoryMiB: value.memoryMiB, wisp: wisp || undefined };
+}
+
+function demoRelay() {
+  const value = globalThis.document.querySelector('meta[name="syntaxis-demo-wisp"]')?.content ?? "";
+  return relayUrl(value);
+}
+
+async function networkSettings() {
+  const root =
+    globalThis.__SYNTAXIS_BROWSER_WORKSPACE_ROOT__ ?? (await navigator.storage.getDirectory());
+  const config = await settings(root);
+  return { relay: config.wisp ?? "", demo: demoRelay() || null };
+}
+
+function saveRelay(value) {
+  const relay = relayUrl(value);
+  globalThis.localStorage.setItem(RELAY_KEY, relay);
+  return relay;
 }
 
 export async function ensureKernel(workspaceId) {
@@ -102,7 +136,9 @@ export async function ensureKernel(workspaceId) {
       globalThis.__SYNTAXIS_BROWSER_WORKSPACE_ROOT__ ?? (await navigator.storage.getDirectory());
     if (current && (await root.isSameEntry(current.root))) return current;
     await closeCurrent();
-    const config = await settings(root);
+    const configured = await settings(root);
+    const demo = demoRelay();
+    const config = { ...configured, wisp: configured.wisp || demo || undefined };
     const base = globalThis.SyntaxisUnkernelAssets;
     if (!base) throw new Error("Unkernel assets are unavailable");
     const sdk = await import(/* @vite-ignore */ `${base}/web.mjs`);
@@ -111,6 +147,16 @@ export async function ensureKernel(workspaceId) {
       throw new Error(`This browser cannot run unkernel: ${support.problems.join("; ")}`);
     if (!globalThis.crossOriginIsolated)
       throw new Error("Unkernel requires cross-origin isolation (COOP/COEP headers)");
+    if (config.wisp && config.wisp === demo) {
+      // Wake the Free Render service before asking it to upgrade a WebSocket.
+      const health = new URL("/health", config.wisp);
+      health.protocol = "https:";
+      await fetch(health, {
+        mode: "no-cors",
+        cache: "no-store",
+        signal: AbortSignal.timeout(65_000),
+      }).catch(() => {});
+    }
     const name = await diskName(root);
     let release;
     let locked;
@@ -167,7 +213,7 @@ export async function ensureKernel(workspaceId) {
       });
       // Drain the boot console independently of PTY sessions to avoid backpressure.
       vm.output.pipeTo(new WritableStream({ write() {} })).catch(() => {});
-      await vm.exec("true");
+      await prepareToolchains(vm, sdk, base);
       const context = {
         vm,
         root,
@@ -338,7 +384,10 @@ export function createTerminalConnection(context) {
             replay: new Uint8Array(),
           };
           context.sessions.set(session.id, session);
-          publish({ type: "created", session: summary(session) });
+          // Like the server transport, creating a session attaches its caller.
+          attached.clear();
+          attached.add(session.id);
+          push({ type: "created", session: summary(session) });
           pty.output
             .pipeTo(
               new WritableStream({
@@ -373,6 +422,7 @@ export function createTerminalConnection(context) {
         }
         case "attach": {
           required();
+          attached.clear();
           attached.add(session.id);
           push({ type: "attached", session: summary(session) });
           if (session.replay.length)
@@ -428,6 +478,8 @@ globalThis.SyntaxisBrowserKernel = {
   execute,
   cancel,
   status,
+  networkSettings,
+  saveRelay,
   async connect(workspaceId) {
     const id = crypto.randomUUID();
     connections.set(id, createTerminalConnection(await ensureKernel(workspaceId)));

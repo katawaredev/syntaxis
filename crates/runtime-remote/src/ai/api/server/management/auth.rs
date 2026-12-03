@@ -6,7 +6,7 @@ use std::{
         Arc, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use dioxus::prelude::ServerFnError;
@@ -27,6 +27,8 @@ use super::{
 
 static AUTH_FLOWS: OnceLock<Mutex<BTreeMap<String, Arc<AuthFlowProcess>>>> = OnceLock::new();
 static NEXT_AUTH_FLOW_ID: AtomicU64 = AtomicU64::new(1);
+const LOGIN_TIMEOUT: Duration = Duration::from_mins(15);
+const FINISHED_LOGIN_RETENTION: Duration = Duration::from_mins(5);
 
 struct AuthFlowProcess {
     stdin: Mutex<ChildStdin>,
@@ -92,6 +94,7 @@ process.stdout.write(JSON.stringify(providers));";
     let output = tokio::time::timeout(
         COMMAND_TIMEOUT,
         tokio::process::Command::new(node)
+            .kill_on_drop(true)
             .args(["--input-type=module", "--eval", script])
             .arg(runtime)
             .arg(agent_dir(root).join("auth.json"))
@@ -210,6 +213,7 @@ try {
   input.close();
 }";
     let mut child = tokio::process::Command::new(node)
+        .kill_on_drop(true)
         .args(["--input-type=module", "--eval", script])
         .arg(runtime)
         .arg(agent_dir(root).join("auth.json"))
@@ -251,8 +255,20 @@ try {
     auth_flows()
         .lock()
         .await
-        .insert(flow_id, Arc::clone(&process));
-    tokio::spawn(monitor_auth_flow(child, stdout, stderr, process));
+        .insert(flow_id.clone(), Arc::clone(&process));
+    tokio::spawn(async move {
+        let monitor = monitor_auth_flow(child, stdout, stderr, Arc::clone(&process));
+        if tokio::time::timeout(LOGIN_TIMEOUT, monitor).await.is_err() {
+            let mut state = process.state.lock().await;
+            if !state.complete && state.error.is_none() {
+                state.prompt = None;
+                state.error = Some("Pi login timed out. Start a new login to try again.".into());
+            }
+        }
+        // Leave the final result available for the UI's next poll.
+        tokio::time::sleep(FINISHED_LOGIN_RETENTION).await;
+        auth_flows().lock().await.remove(&flow_id);
+    });
     Ok(initial)
 }
 
@@ -281,6 +297,7 @@ pub(crate) async fn respond_to_pi_provider_login(
         .get(&flow_id)
         .cloned()
         .ok_or_else(|| client_error("This Pi login flow is no longer available"))?;
+    let mut stdin = process.stdin.lock().await;
     {
         let state = process.state.lock().await;
         if state.prompt.as_ref().map(|prompt| prompt.id) != Some(prompt_id) {
@@ -292,12 +309,15 @@ pub(crate) async fn respond_to_pi_provider_login(
         "prompt_id": prompt_id,
         "value": value,
     });
-    let mut stdin = process.stdin.lock().await;
     stdin
         .write_all(format!("{message}\n").as_bytes())
         .await
         .map_err(|error| server_error(format!("Could not answer Pi's login prompt: {error}")))?;
-    process.state.lock().await.prompt = None;
+    // Fast providers can emit their next prompt while the response is being sent.
+    let mut state = process.state.lock().await;
+    if state.prompt.as_ref().map(|prompt| prompt.id) == Some(prompt_id) {
+        state.prompt = None;
+    }
     Ok(())
 }
 
@@ -338,6 +358,7 @@ await runtime.logout(providerId);";
     let output = tokio::time::timeout(
         COMMAND_TIMEOUT,
         tokio::process::Command::new(node)
+            .kill_on_drop(true)
             .args(["--input-type=module", "--eval", script])
             .arg(runtime)
             .arg(agent_dir(root).join("auth.json"))

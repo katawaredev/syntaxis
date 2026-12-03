@@ -184,8 +184,9 @@ Extensions execute code as the runtime user. Syntaxis does not audit or sandbox 
 
 **Check for updates** runs Pi's self-update command and may install an update. Existing chats continue
 with their current Pi process; new chats use the updated installation. After updating, Syntaxis checks
-the executable, Pi's public `SettingsManager` and `ModelRuntime` exports, and configured provider
-credentials before reporting success. If Pi removes one curated setter, only that Essentials control
+the executable and starts Pi's public `SettingsManager` and `ModelRuntime` APIs with temporary
+state. Provider credential status is shown separately under **Provider accounts**.
+If Pi removes one curated setter, only that Essentials control
 becomes unavailable; Advanced JSON remains available.
 
 Container deployments keep the image's pinned Pi installation as a recovery copy. The entrypoint

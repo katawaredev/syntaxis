@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: syntaxis-wisp
+    runtime: node
+    plan: free
+    autoDeployTrigger: "off"
+    buildCommand: bun install --frozen-lockfile --ignore-scripts
+    startCommand: node services/wisp/relay.mjs
+    healthCheckPath: /health
+    envVars:
+      - key: SKIP_INSTALL_DEPS
+        value: "true"
+      - key: BUN_VERSION
+        value: "1.4.5"
+      - key: NODE_VERSION
+        value: "26.14.0"
+      - key: WISP_BIND
+        value: "0.0.0.0"
+      - key: WISP_ALLOWED_ORIGINS
+        sync: false

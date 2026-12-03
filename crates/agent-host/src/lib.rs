@@ -63,8 +63,10 @@ impl HostAgentManager {
             return agent;
         }
         let agent = HostAgentWorkspace::new(workspace.clone(), self.notifications.clone());
-        lock(&self.workspaces).insert(workspace.id.clone(), agent.clone());
-        agent
+        lock(&self.workspaces)
+            .entry(workspace.id.clone())
+            .or_insert(agent)
+            .clone()
     }
     /// Stops and forgets every live agent process for one workspace target.
     pub fn close_workspace(&self, workspace_id: &WorkspaceId) {

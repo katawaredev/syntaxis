@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdtemp, mkdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -72,6 +72,34 @@ test("Pi public settings and model APIs work in an isolated server directory", a
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("Pi update verification succeeds with an unauthenticated default provider", async () => {
+  const root = await mkdtemp(join(tmpdir(), "syntaxis-pi-update-"));
+  const agentDir = join(root, "agent");
+  try {
+    await mkdir(agentDir);
+    const settings = JSON.stringify({ defaultProvider: "openai-codex" });
+    await writeFile(join(agentDir, "settings.json"), settings);
+    const source = await readFile(
+      new URL("../crates/runtime-remote/src/ai/api/server/management/runtime.rs", import.meta.url),
+      "utf8",
+    );
+    const script = source.match(/let script = r"([\s\S]*?)";/)[1];
+    await promisify(execFile)(
+      "node",
+      ["--input-type=module", "--eval", script, join(getPackageDir(), "dist/index.js")],
+      {
+        cwd: root,
+        env: { PATH: process.env.PATH, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1" },
+        timeout: 20_000,
+      },
+    );
+    expect(await readFile(join(agentDir, "settings.json"), "utf8")).toBe(settings);
+    expect(await readdir(agentDir)).toEqual(["settings.json"]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
 
 test("Pi RPC answers the server adapter's startup commands without credentials", async () => {
   const root = await mkdtemp(join(tmpdir(), "syntaxis-pi-rpc-"));

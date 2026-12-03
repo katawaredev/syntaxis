@@ -12,11 +12,11 @@ standalone browser runtime.
 | Adapter | `crates/runtime-remote` and host crates | `crates/runtime-browser` and browser crates |
 | Launch | `just serve-server` | `just serve-browser` |
 | Workspace | Ordinary server directories | Browser-private storage or an explicitly selected local directory |
-| Terminal | Native server processes | unkernel Linux PTYs and processes, live `/workspace` mount; networking opt-in |
+| Terminal | Native server processes | unkernel Linux PTYs and processes, live `/workspace` mount, Git included, configurable guest networking |
 | Language servers | Native server processes | Installed guest processes over local stdio |
-| AI | Pi coding-agent process over RPC | Pi AI/agent-core browser libraries with workspace tools |
-| Provider login | Pi-managed API keys and supported OAuth/subscriptions | API keys held in app memory; no subscription/OAuth login |
-| AI state | Pi server sessions/configuration | Chats, credentials, preferences, defaults held in memory; reload clears them |
+| AI | Pi coding-agent process over RPC | Pi browser libraries in the AI panel and the Pi CLI on demand in the Linux terminal |
+| Provider login | Pi-managed API keys and supported OAuth/subscriptions | AI panel API keys in app memory; terminal Pi manages its own providers |
+| AI state | Pi server sessions/configuration | AI panel state resets on reload; terminal Pi state persists in the guest |
 | AI resources | Project and global Pi instructions, skills, prompts, extensions | Workspace Markdown instructions, skills and templates; no native extensions/global resources |
 | Model availability | Server Pi snapshot; not necessarily live provider discovery | Bundled Pi catalog filtered to configured keys, plus cached OpenRouter account availability, limits, and prices |
 | Skill discovery | Server-side skills.sh search; leaderboard requires configuration | External skills.sh link; its current search API lacks browser CORS permission |
@@ -31,7 +31,7 @@ Pi's built-in MCP/codemode remain server features. [Unkernel browser execution](
 provides a persistent Linux guest for interactive terminals, installed tools and
 Pi's bounded `bash` calls. Language servers installed in that guest connect to the
 editor over local stdio; no Syntaxis server or network relay is needed for that
-connection. API keys and AI chats remain in app memory. Terminal processes end on
+connection. AI panel API keys and chats remain in app memory. Terminal processes end on
 reload, while workspace files and the guest disk persist separately. Both runtimes
 show Pi's recorded tool execution times when available.
 
@@ -130,7 +130,7 @@ ignore `SYNTAXIS_AUTH_DISABLED`. See [Security](security.md).
 
 ## Browser deployment
 
-The standalone browser app can be deployed as static files on Vercel with
+The standalone browser app can be deployed on Vercel with
 `apps/browser` as the project root and access to source files outside that root
 enabled. Its build script provisions Rust/WASM and Dioxus CLI, builds the browser
 JavaScript bundles, and stages `apps/browser/dist`. See the
@@ -139,8 +139,12 @@ This deployment does not run the server app.
 Unkernel requires JSPI and cross-origin isolation: the browser Vercel configuration
 sets COOP `same-origin` and COEP `require-corp`, and `serve-browser` enables the
 matching Dioxus policy. Other static hosts need equivalent headers. Missing support produces an explicit terminal error. Guest Linux disks are origin-scoped browser data, separate from workspace files and in-memory AI keys.
-Guest networking defaults off; `.syntaxis/unkernel.json` can explicitly select a Wisp
-relay. Static hosting remains sufficient for offline guest tools and direct browser AI.
+Guest networking defaults off on builds without a deployment relay. The browser
+terminal cog stores a Wisp relay choice in the browser. Existing workspaces can
+also select a relay through `.syntaxis/unkernel.json`. Deployments that configure
+a separately hosted demo relay give visitors guest networking by default.
+Static hosting serves the default Git and optional Node.js, Python and Pi
+package archives. Guest package managers use the configured relay for network requests.
 The Vercel build injects Web Analytics only into the browser deployment artifact
 when `VERCEL=1`; enable Web Analytics in that Vercel project's dashboard.
 Ordinary browser builds and the server app have no analytics integration.
@@ -150,6 +154,11 @@ Ordinary browser builds and the server app have no analytics integration.
 The browser Git toolbar keeps Connection in the synchronization button's menu;
 Add remote remains the default when no remote exists. Connection configures the
 browser identity and network credentials separately from the server runtime.
+Vercel deployments route GitHub HTTPS toolbar traffic through a same-origin
+Smart HTTP relay by default. A configured trusted proxy overrides it. Other Git
+hosts and ordinary static builds use direct HTTPS with CORS or a trusted proxy.
+See the [GitHub relay documentation](../apps/browser/README.md#github-relay)
+for credentials and push limits.
 Staged and unstaged text changes show line counts against HEAD and the index,
 respectively; binary changes have no text line counts.
 

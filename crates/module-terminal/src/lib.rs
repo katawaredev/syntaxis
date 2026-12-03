@@ -10,8 +10,9 @@ mod view;
 
 pub use ports::{
     TerminalCommandMutationsPort, TerminalCommandResult, TerminalCommandRunnerPort,
-    TerminalCommandsPort, TerminalPorts, TerminalRendererPort, TerminalRendererSession,
-    TerminalSessionPort, TerminalSocket, TerminalTransportPort,
+    TerminalCommandsPort, TerminalNetworkPort, TerminalNetworkSettings, TerminalPorts,
+    TerminalRendererPort, TerminalRendererSession, TerminalSessionPort, TerminalSocket,
+    TerminalTransportPort,
 };
 pub use query::TerminalQuery;
 pub use renderer::{RendererAction, RendererActionResult, SourceLink, TerminalRendererEvent};

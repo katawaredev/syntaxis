@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import githubGit from "../../../../apps/browser/api/github-git.mjs";
 import "./bridge-source.js";
 
 const bridge = globalThis.SyntaxisBrowserGit;
@@ -132,9 +133,9 @@ afterAll(() => {
   rmSync(temporary, { recursive: true, force: true });
 });
 
-async function clone(name, mode = "full") {
+async function clone(name, mode = "full", url = "https://github.test/org/repo.git") {
   const id = bridge.startClone({
-    url: "https://github.test/org/repo.git",
+    url,
     destination_parent: "/",
     directory_name: name,
     mode,
@@ -185,6 +186,87 @@ test("full clone, edit, stage, commit, push and fetch use a real Git remote", as
   expect(
     requests.every(({ options }) => options.credentials === "omit" && options.redirect === "error"),
   ).toBe(true);
+});
+
+test("hosted GitHub relay clones and pushes without an external proxy", async () => {
+  const site = "https://app.test";
+  const document = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const location = Object.getOwnPropertyDescriptor(globalThis, "location");
+  const gitFetch = globalThis.fetch;
+  const github = { ...settings, origin: "https://github.com", proxy: "" };
+  const remoteUrl = `${github.origin}/org/repo.git`;
+  const authorization = `Basic ${btoa(`${github.username}:${github.token}`)}`;
+  Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    value: { querySelector: (selector) => selector === 'meta[name="syntaxis-github-git"]' },
+  });
+  Object.defineProperty(globalThis, "location", { configurable: true, value: new URL(site) });
+  globalThis.fetch = async (url, options) => {
+    const target = new URL(url);
+    if (target.origin === site) {
+      expect(target.pathname).toBe("/api/github-git");
+      expect(options.credentials).toBe("omit");
+      const headers = new Headers(options.headers);
+      headers.set("sec-fetch-site", "same-origin");
+      return githubGit.fetch(new Request(target, { ...options, headers }));
+    }
+    expect(target.origin).toBe(github.origin);
+    expect(options.redirect).toBe("error");
+    const auth = options.headers.get("authorization");
+    if (target.href.includes("git-receive-pack") && auth !== authorization) {
+      return new Response(null, { status: 401 });
+    }
+    const body = options.body ? await new Response(options.body).arrayBuffer() : undefined;
+    return gitFetch(target.href, { ...options, body: body && new Uint8Array(body) });
+  };
+  try {
+    await bridge.configure(github);
+    const directory = await clone("hosted", "full", remoteUrl);
+    const writer = await (
+      await directory.getFileHandle("hosted.txt", { create: true })
+    ).createWritable();
+    await writer.write("through the relay\n");
+    await writer.close();
+    await bridge.stage(["hosted.txt"]);
+    const { oid } = await bridge.commit({ message: "Hosted browser commit" });
+    await bridge.push({});
+    expect(git("--git-dir", remote, "rev-parse", "main").trim()).toBe(oid);
+    expect(
+      requests.some(
+        ({ url, options }) =>
+          url === `${remoteUrl}/git-receive-pack` &&
+          options.headers.get("authorization") === authorization,
+      ),
+    ).toBe(true);
+    const gitDirectory = await directory.getDirectoryHandle(".git");
+    const config = await (await (await gitDirectory.getFileHandle("config")).getFile()).text();
+    expect(config).toContain(remoteUrl);
+    expect(config).not.toContain("/api/github-git");
+  } finally {
+    globalThis.fetch = gitFetch;
+    if (document) Object.defineProperty(globalThis, "document", document);
+    else delete globalThis.document;
+    if (location) Object.defineProperty(globalThis, "location", location);
+    else delete globalThis.location;
+  }
+});
+
+test("the hosted relay rejects requests outside GitHub Smart HTTP", async () => {
+  const endpoint = new URL("https://app.test/api/github-git");
+  endpoint.searchParams.set("path", "/org/repo.git/info/refs");
+  endpoint.searchParams.set("service", "git-upload-pack");
+  expect(
+    (await githubGit.fetch(new Request(endpoint, { headers: { "sec-fetch-site": "cross-site" } })))
+      .status,
+  ).toBe(403);
+  expect((await githubGit.fetch(new Request(endpoint, { method: "DELETE" }))).status).toBe(405);
+  endpoint.searchParams.set("path", "//other.test/org/repo.git/info/refs");
+  expect((await githubGit.fetch(new Request(endpoint))).status).toBe(400);
+  endpoint.searchParams.set("path", "/org/../info/refs");
+  expect((await githubGit.fetch(new Request(endpoint))).status).toBe(400);
+  endpoint.searchParams.set("path", "/org/repo.git");
+  expect((await githubGit.fetch(new Request(endpoint))).status).toBe(400);
+  expect(requests).toHaveLength(0);
 });
 
 test("shallow clones retain shallow metadata and cannot overwrite an existing project", async () => {
