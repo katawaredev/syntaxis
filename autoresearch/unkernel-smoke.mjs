@@ -114,6 +114,9 @@ try {
   console.log("Booting real Linux in a browser worker");
   assert.match((await execute("uname -s; uname -m")).stdout, /Linux\naarch64/);
   assert.match((await execute("git --version")).stdout, /^git version /);
+  const help = await execute("syntaxis-help");
+  assert.equal(help.exitCode, 0, JSON.stringify(help));
+  assert.match(help.stdout, /^Syntaxis Browser terminal\n/);
   const offlineCommit = await execute(
     "git init -q -b main offline-git && git -C offline-git -c user.name=Smoke -c user.email=smoke@example.invalid commit -q --allow-empty -m offline && git -C offline-git log -1 --format=%s",
   );
@@ -176,6 +179,10 @@ try {
         api.disconnect(id);
       }
     }, command);
+  const interactiveHelp = await executeInTerminal("help && command help");
+  assert.equal(interactiveHelp.exitCode, 0, JSON.stringify(interactiveHelp));
+  assert.match(interactiveHelp.stdout, /Syntaxis Browser terminal/);
+  assert.match(interactiveHelp.stdout, /Built-in commands/);
   console.log("Installing and running the real Pi CLI without guest networking");
   const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
   const piVersion = manifest.devDependencies["@earendil-works/pi-coding-agent"];

@@ -1,19 +1,23 @@
 # Unkernel browser execution
 
 `apps/browser` uses the pinned `unkernel` SDK to run Alpine Linux inside a Web
-Worker. This replaces the application's just-bash/Wasmer command console with
-interactive PTYs and real Linux processes. The server and Android runtimes keep
-their existing native execution paths.
+Worker. It powers the standalone browser terminal, browser language servers,
+and the AI panel's shell tool.
 
 ## Getting started
 
-Run `just serve-browser`, open a workspace and create a terminal. The first use
-loads the kernel and Alpine image from the app's own static assets. The terminal
+Open a workspace in the [browser demo](https://syntaxis.kataware.dev) or run
+`just serve-browser` from a configured checkout. Create a terminal to load the
+kernel and Alpine image from the app's own assets. The terminal
 allows up to two minutes for a cold connection. Commands start in `/workspace`,
 a live mount of the directory used by the editor and Git toolbar.
 Normal shell syntax, interactive stdin, resize, Ctrl-C and concurrent terminals
 are available. Up to sixteen terminals can be open. Navigation detaches the UI;
 the processes continue while the page and its worker remain alive.
+
+Type `help` in a browser terminal for a quick guide to bundled tools, networking,
+and workspace limits. Use `command help` for shell built-ins or `syntaxis-help`
+to print the browser guide from a script or another shell.
 
 Git is installed when the guest first starts. Local commands such as
 `git status`, `git diff` and `git commit` work without guest networking.
@@ -124,11 +128,9 @@ The Git toolbar continues to use isomorphic-git and its own browser credentials;
 native Git can operate on the same `.git` directory from a terminal. Guest changes
 invalidate toolbar caches. Vercel's [GitHub relay](../apps/browser/README.md#github-relay)
 handles the toolbar's GitHub traffic. Guest commands such as `git clone` and
-`apk add` still require an explicitly configured Wisp relay. The Preview panel
-remains the bounded static-document preview: running dev servers is possible,
-but iframe routing and WebSocket/HMR
-integration are not yet supplied. The SDK's HTTP-to-guest bridge alone is not a
-complete browser-origin/preview transport.
+`apk add` use the deployment or user-configured Wisp relay. The Preview panel
+renders sandboxed static HTML. Use the [server app's preview gateway](deployment.md#application-previews)
+for HTTP and WebSocket access to running dev servers.
 
 ## Hosting and maintenance
 

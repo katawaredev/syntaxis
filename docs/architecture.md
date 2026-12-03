@@ -53,7 +53,7 @@ WASM even when its UI is route-local. Measure raw and compressed artifacts with
 `just bundle-check`; limits live in `scripts/bundle-budgets.json`.
 
 Browser-specific bounds and credentials are documented in
-[Browser AI](browser-ai.md) and [Wasmer execution](browser-wasmer.md).
+[Browser AI](browser-ai.md) and [Unkernel browser execution](browser-unkernel.md).
 [Pi maintenance](pi-maintenance.md) records the upstream compatibility seams.
 
 ## Git rebase interaction

@@ -1,22 +1,51 @@
 # Syntaxis Browser
 
-Syntaxis Browser is a standalone workspace you can open without running a
-Syntaxis server. Try it at [syntaxis.kataware.dev](https://syntaxis.kataware.dev).
-It shares the [self-hosted app's](../../README.md) interface, but its files and
-tools run locally in your browser.
+Syntaxis Browser runs the shared Syntaxis interface with files and tools on your
+device. You can use private browser storage (OPFS) or grant access to a local
+folder in a browser that supports the File System Access picker.
 
-It provides the browser-compatible Syntaxis workspace experience over the
-Origin Private File System (OPFS), with optional direct access to a
-user-selected local folder in browsers that support the File System Access API.
-Its ZIP, Git, and command tools run in browser sandboxes. The
-[runtime guide](../../docs/runtimes.md) compares their capabilities with the
-self-hosted app.
+## Try it
 
-See [browser acceptance checks](../../docs/testing.md#browser-acceptance) for security
-invariants and the recurring release checklist, and [Browser AI](../../docs/browser-ai.md)
-for the AI runtime's providers, tools, and limits.
-See [Unkernel browser execution](../../docs/browser-unkernel.md) for interactive Linux
-terminals, package installation, language servers, persistence and opt-in networking.
+1. Open [syntaxis.kataware.dev](https://syntaxis.kataware.dev) and choose
+   **Browser workspace**. The file editor needs no account, server setup, or API key.
+2. In **Files**, use the explorer's **New file** button to create an HTML file.
+   Open it, enter `<h1>Hello from Syntaxis</h1>`, save, and switch to **Preview**.
+3. In **Terminal**, choose **New terminal**, name it, and select **Create terminal**.
+   The first session loads an Alpine Linux image and starts in `/workspace`.
+   Run `git --version` or try
+   `python3 -c 'print(6 * 7)'` to install and run Python from the app's bundled packages.
+
+The Linux terminal needs a browser with JSPI support and a cross-origin-isolated
+page. Use a current Chromium build for the terminal walkthrough. **Preview**
+renders static HTML and local assets with scripts and network requests blocked.
+For HTTP and WebSocket previews of a running dev server, use the
+[self-hosted app](../../docs/deployment.md#application-previews).
+
+Compare the apps in the [runtime guide](../../docs/runtimes.md), or read about
+[Linux execution](../../docs/browser-unkernel.md) and [Browser AI](../../docs/browser-ai.md).
+
+## Files, Git, and AI
+
+- **Files.** Search and edit multiple files with separate unsaved buffers.
+  The explorer hides generated folders by default. Upload individual files or
+  import and export a ZIP. Imports add files without overwriting existing paths.
+  Selected folder handles can be restored when the browser grants access.
+- **Git.** The toolbar uses isomorphic-git on ordinary `.git` metadata. It supports
+  diffs, staging, commits, history, branches, checkout, and HTTPS remotes.
+  Use native Git in the Linux terminal for SSH, signing, rebase, hooks, and
+  other commands outside the toolbar. Native Git uses its own credentials.
+  See [GitHub relay](#github-relay) for HTTPS transport.
+- **Linux.** The live `/workspace` mount includes `.git` and generated directories.
+  Installed tools persist on a separate browser-private disk. Mounts lack hard
+  links, symlinks, and durable POSIX permissions. For workloads that need those,
+  use the guest disk. Install language servers in the guest to connect them to
+  the editor. See the [unkernel guide](../../docs/browser-unkernel.md).
+- **AI.** The AI panel sends your API key directly to your configured provider,
+  which must permit browser requests. Panel keys and chats reset on reload.
+  The optional Pi CLI in Terminal uses its own credentials and keeps its
+  sessions on the guest disk. See [Browser AI](../../docs/browser-ai.md).
+
+For coverage and device checks, see [browser acceptance](../../docs/testing.md#browser-acceptance).
 
 ## Run locally
 
@@ -25,6 +54,8 @@ From the repository root:
 ```sh
 just serve-browser
 ```
+
+Install the pinned tools first if needed. See [development setup](../../docs/development.md#setup).
 
 ## Build static files
 
@@ -120,53 +151,3 @@ integration. Self-hosters should use the ordinary static build output above;
 `dist` produced on Vercel is a deployment-specific artifact containing analytics.
 Running this script elsewhere without `VERCEL=1` also produces no analytics.
 See the [Vercel Web Analytics setup guide](https://vercel.com/docs/analytics/quickstart).
-
-## Current scope
-
-- Browse a lazy, expandable file tree backed by the shared editor tree model.
-- Hide bulky generated folders by default with an explicit explorer toggle.
-- Open a real local directory in supporting browsers.
-- Remember selected directory handles in IndexedDB and restore access when the
-  browser permits it.
-- Create and recursively delete files and directories.
-- Copy and move files or directory trees through the shared workspace API.
-- Open, edit, and save text files.
-- Keep multiple text files open with independent dirty buffers and protected close/navigation.
-- Preview HTML files in a sandboxed iframe with bounded local asset support.
-- Upload/download files and import/export the workspace as a bounded ZIP archive.
-- Run interactive Linux terminals and real command-line tools in unkernel.
-- Use Git in the Linux terminal on first launch and install Node.js or Python on demand.
-- Persist installed guest tools separately from the workspace.
-- Connect installed Linux language servers to the shared editor through stdio.
-- Configure an explicit Wisp relay for guest package downloads and networked Git.
-- Detect conflicting writes using the shared Syntaxis file-version model.
-- Reuse the shared CodeMirror editor, file-tree viewport, AI chrome, and terminal run menu.
-- Use a real local Git repository for status, staging, commits, history, branches,
-  diffs, and checkout operations.
-- Detect package.json, Justfile, and Makefile commands for execution in Linux.
-- Use optional BYOK AI chat with provider credentials configured under AI Settings.
-- Access the shared, scrollable file explorer on desktop and mobile layouts.
-
-The terminal starts in a live `/workspace` mount of the active browser directory,
-including `.git` and generated directories. Interactive sessions retain shell state;
-AI command invocations use independent shells. Linux system files and packages
-persist on a separate browser-private disk. Running a bundled command such as
-`node`, `npm`, `python3`, `pip3` or `pi` installs it from app assets on first use.
-Pi keeps its settings and sessions on the guest disk. Configure a Wisp relay to
-connect Pi to a provider or use Alpine's `sudo apk add` for other packages.
-Browser directory mounts lack hard/symbolic links and durable POSIX permissions;
-projects needing those can run on the guest's native disk. See the unkernel guide
-for the remaining integration limits.
-
-The browser product stores and mutates ordinary `.git` metadata through isomorphic-git.
-It supports HTTPS clone, remote management, fetch, pull, publish, and push.
-Vercel deployments include the GitHub relay described above. Other connections
-require host CORS support or a trusted CORS proxy. Browser connection settings
-and credentials are separate from the server.
-The Git toolbar still lacks SSH, credential helpers, GPG signing, rebase, worktrees,
-hooks, partial-hunk staging and force pushes. Native Git in the Linux terminal has
-its own capabilities and credentials; no toolbar or server credentials are copied into it. AI keys
-remain in memory, are configured at `/workspaces/<slug>/ai/settings/provider-accounts`, and go
-directly to the selected provider, so that provider must allow browser CORS. ZIP import/export is
-intentionally merge-only: existing workspace paths are never overwritten by an
-import.

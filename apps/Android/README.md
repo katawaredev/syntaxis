@@ -15,8 +15,9 @@ merged list, and destination switch still need device acceptance.
 
 ## First run
 
-1. Install `syntaxis.apk` from a Syntaxis GitHub release, or install the repository
-   through Komi Store. Install Termux from its official F-Droid or GitHub distribution.
+1. Install `syntaxis.apk` from a [Syntaxis GitHub release](https://github.com/katawaredev/syntaxis/releases)
+   or install the repository through Komi Store. Install Termux from its official
+   F-Droid or GitHub distribution.
 2. In Termux, run `pkg update && pkg install curl`.
 3. Open Syntaxis, tap **Copy setup command**, and run it in Termux. Alternatively:
 
@@ -31,11 +32,10 @@ merged list, and destination switch still need device acceptance.
    when asked, then return after Termux shows the running backend.
 5. On the welcome screen, enter a remote server URL and password, or **Skip**.
 
-The download command becomes available when the first release containing these
-Android assets finishes publishing. It selects the device ABI automatically and
-pins all downloads to one release. Downloads use Termux private storage; no shared
-storage permission or manual archive transfer is needed. An incomplete release
-fails without replacing the installed backend; retry after Publish Android finishes.
+The download command needs the Android assets attached to the latest release.
+It selects the device ABI and pins all downloads to one release. Downloads use
+Termux private storage. An incomplete release leaves the installed backend in
+place. If any assets are missing, retry after the Publish Android job finishes.
 
 For offline/manual installation, copy `install-syntaxis.sh`, the matching archive,
 and its `.sha256` sidecar into Termux, then pass the archive path to the installer.
@@ -111,7 +111,7 @@ installations without `update.sh` should run the first-run download command once
 To install the exact release matching an APK instead of the latest stable one:
 
 ```sh
-bash ~/.local/share/syntaxis/update.sh --release=v0.13.0 --no-start
+bash ~/.local/share/syntaxis/update.sh --release=vX.Y.Z --no-start
 ```
 
 Replace the example tag with the installed APK's release version. The downloader
@@ -244,9 +244,9 @@ key. Keys are decoded only into the runner's temporary directory and removed
 with an always-run cleanup step. No signing material belongs in this repository.
 
 To retry publishing an existing release, run **Actions → Publish Android → Run
-workflow**, providing its version without `v` and matching tag/commit. Uploads
-replace matching Android asset names only. The workflow has not yet been executed
-on GitHub; local build checks do not establish that a release was published.
+workflow**, providing its version without `v` and its matching tag or commit.
+Uploads replace matching Android asset names. Check the release page for the APK,
+installer, and checksums after the workflow finishes.
 
 ## Persistence and limits
 

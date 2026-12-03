@@ -51,6 +51,22 @@ Server Home/editor/Git interaction measurements use the
 [performance harness](../autoresearch/README.md). Android pairing, shared-home and
 packaging checks are documented in the [Android guide](../apps/Android/README.md).
 
+## Server preview integration
+
+On Linux with the project tools and Chromium installed, build the debug server
+app and run its preview smoke test:
+
+```sh
+just build web debug
+bun run autoresearch:preview-smoke
+```
+
+The test starts its own loopback server and temporary workspace. Two preview
+listeners render the same counter at `0`, but only the configured listener
+serves the script that makes a click change it to `1`. The test also confirms
+that Syntaxis discovers both listeners. CI runs the same test. Use
+`AUTORESEARCH_BROWSER_PATH` to select a Chromium executable for local runs.
+
 ## Browser acceptance
 
 Unit tests cannot establish browser permission, storage, IME or deployment behavior.
@@ -59,8 +75,9 @@ For relevant changes, exercise Chromium and available Firefox/Safari builds:
 - OPFS reload persistence, quota errors, binary/Unicode paths and ZIP round-trips.
 - Selected-folder grant, reconnect, revocation and OPFS fallback.
 - Dirty buffers, pending saves, external/terminal edits and navigation protection.
-- Command cancellation/timeouts, protected paths and workspace reconciliation.
-- Wasmer cold/cached downloads, cleanup and deployed cross-origin isolation.
+- Unkernel cold start, terminal reconnect, command cancellation, guest disk
+  persistence and editor updates from guest writes.
+- Missing-JSPI and missing-isolation terminal errors, and deployed isolation headers.
 - Static preview local assets and restrictive sandbox behavior.
 - Git authentication/CORS failures, configured proxies, branch switches and remote
   operations; unsupported capabilities must remain unavailable.
@@ -71,8 +88,8 @@ For relevant changes, exercise Chromium and available Firefox/Safari builds:
   workaround; do not remove it merely to improve an audit score.
 
 Preserve runtime bounds: browser handles and keys stay inside their adapters,
-guest networking stays disabled unless an explicit Wisp endpoint is configured, and filesystem mutations retain conflict
-checks and editor notifications. See [Architecture](architecture.md) and the
+guest networking needs a deployment or user-configured Wisp endpoint, and file
+mutations retain conflict checks and editor notifications. See [Architecture](architecture.md) and the
 [runtime guide](runtimes.md) before changing those contracts.
 
 ## Unkernel acceptance

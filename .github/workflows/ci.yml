@@ -117,6 +117,11 @@ jobs:
           export AUTORESEARCH_BROWSER_PATH="$(command -v google-chrome || command -v chromium)"
           bun apps/Android/test-home.mjs
 
+      - name: Smoke-test server preview interaction
+        run: |
+          export AUTORESEARCH_BROWSER_PATH="$(command -v google-chrome || command -v chromium)"
+          bun run autoresearch:preview-smoke
+
       - name: Verify tracked generated files are current
         run: git diff --exit-code
 

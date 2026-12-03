@@ -43,7 +43,8 @@ Review `mise.toml` before trusting an unfamiliar checkout. It declares Rust and 
 target, Node.js, Bun, Dioxus CLI, Just, Lefthook, quality tools, and development language servers.
 Keep duplicate Rust, Node, Bun, and Dioxus versions aligned when upgrading.
 
-Alternatively, with Rustup, Bun 1.4.5 or newer and Just on `PATH`, run `just install`. It explicitly
+Alternatively, with Rustup, the pinned Node.js and Bun versions, and Just on
+`PATH`, run `just install`. It explicitly
 installs the repository's Rust toolchain before building cargo-binstall, and reads
 the remaining bootstrap versions from `mise.toml`. Rustup is a prerequisite, not
 installed by this recipe. Hooks use the pinned Lefthook npm binary without sudo.
@@ -82,9 +83,9 @@ Prefer `just serve-server [host] [port]` and `just serve-browser [host] [port]`.
 to reduce memory use during bundling. For source-level Wasm debugging, run
 `dx serve --package syntaxis-browser --platform web --cross-origin-policy --debug-symbols true`
 after `just build-assets`.
-Old launch names such as `just web` and `just serve-local` have been removed,
-without aliases. Dioxus's `web` target does not select the standalone browser
-runtime. See the [command map](runtimes.md#launch-commands) for launch recipes.
+Use the package name to select the runtime when invoking Dioxus directly.
+The `web` platform selects the same compilation target for either package.
+See the [command map](runtimes.md#launch-commands) for launch recipes.
 
 `serve-server` disables debug login on loopback and explicitly enables it on other
 addresses. `just serve-lan [port] [host]` binds `0.0.0.0` by default and requires
@@ -119,37 +120,39 @@ explicit tasks and run in pull-request CI.
 
 ## Docker development
 
-```bash
-SYNTAXIS_PASSWORD_HASH='$argon2id$v=19$...' docker compose up --build
-```
-
-Open `http://localhost:8080`. The development Compose file mounts the checkout and host projects and
-persists the runtime home and Cargo caches.
-
-Authenticate Pi with:
+The development container expects the checkout at
+`/Projects/syntaxis`. Keep the checkout in a directory called `syntaxis` directly
+under `HOST_PROJECTS`. From the checkout, run this as the host user who owns it:
 
 ```bash
-docker compose exec syntaxis pi
-```
-
-Override paths and IDs through the environment:
-
-```bash
+mkdir -p ./data/dev-home
 PUID="$(id -u)" PGID="$(id -g)" \
-HOST_HOME="$HOME" HOST_PROJECTS="$HOME/Projects" \
-SYNTAXIS_DEV_PORT=8080 docker compose up --build
+HOST_PROJECTS="$(dirname "$PWD")" \
+SYNTAXIS_PASSWORD_HASH='$argon2id$v=19$...' \
+  docker compose run --build --rm --name syntaxis-dev \
+  --publish 127.0.0.1:8080:8080 syntaxis just serve-server 0.0.0.0 8080
 ```
 
-The development configuration uses an insecure local cookie. Never expose it to the internet.
+Substitute a complete password hash. The explicit launch command overrides the
+image's default, which still calls the retired `just serve` recipe. Open
+`http://localhost:8080`. Compose persists the runtime home and Cargo caches.
+To authenticate Pi while the container runs:
+
+```bash
+docker exec -it syntaxis-dev pi
+```
+
+The development configuration uses an insecure local cookie. Keep the host
+port bound to loopback.
 
 ## Validation
 
 Quality tasks cover formatting, Clippy, compilation, tests, doctests, dependencies, and generated
 assets. `qa` applies safe fixes; use `check` when the tree must not change.
 
-For Rust, manifest, or build-configuration changes, run on a machine with adequate resources:
-
-AI agents must first obtain explicit approval as required by root `AGENTS.md`.
+For Rust, manifest, or build-configuration changes, run the following on a
+machine with adequate resources. AI agents must obtain explicit approval first,
+as required by root `AGENTS.md`.
 
 ```bash
 mise run qa

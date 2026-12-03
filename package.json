@@ -21,6 +21,7 @@
     "autoresearch:benchmark": "bun autoresearch/benchmark.mjs",
     "autoresearch:compare": "bun autoresearch/compare.mjs",
     "autoresearch:browser-smoke": "bun autoresearch/browser-smoke.mjs",
+    "autoresearch:preview-smoke": "node autoresearch/preview-smoke.mjs",
     "autoresearch:wasmer-smoke": "bun autoresearch/wasmer-smoke.mjs",
     "autoresearch:unkernel-smoke": "node autoresearch/unkernel-smoke.mjs",
     "autoresearch:browser-smoke:dist": "BROWSER_DIST=target/dx/syntaxis-browser/debug/web/public bun autoresearch/browser-smoke.mjs",

@@ -1,10 +1,9 @@
 # Runtime guide
 
-This is the contributor and AI-agent reference for choosing the correct app.
-Both runtimes use the same Dioxus UI; seeing a browser window does not identify the runtime.
-The experimental Android shell in `apps/Android` loads the server-backed UI from either an
-on-device Termux backend or a remote HTTPS server. It does not compose the
-standalone browser runtime.
+Syntaxis has two runtimes with a shared Dioxus UI. The server-backed app runs
+tools wherever the server process runs. The standalone browser app runs tools in
+the browser. The experimental Android shell connects to the server-backed app
+in Termux or on a remote HTTPS server.
 
 | Concern | Server-backed app | Standalone browser app |
 | --- | --- | --- |
@@ -13,27 +12,20 @@ standalone browser runtime.
 | Launch | `just serve-server` | `just serve-browser` |
 | Workspace | Ordinary server directories | Browser-private storage or an explicitly selected local directory |
 | Terminal | Native server processes | unkernel Linux PTYs and processes, live `/workspace` mount, Git included, configurable guest networking |
+| Preview | HTTP and WebSocket gateway for dev servers | Sandboxed static HTML and local assets |
 | Language servers | Native server processes | Installed guest processes over local stdio |
 | AI | Pi coding-agent process over RPC | Pi browser libraries in the AI panel and the Pi CLI on demand in the Linux terminal |
 | Provider login | Pi-managed API keys and supported OAuth/subscriptions | AI panel API keys in app memory; terminal Pi manages its own providers |
 | AI state | Pi server sessions/configuration | AI panel state resets on reload; terminal Pi state persists in the guest |
-| AI resources | Project and global Pi instructions, skills, prompts, extensions | Workspace Markdown instructions, skills and templates; no native extensions/global resources |
+| AI panel resources | Project and global Pi instructions, skills, prompts, extensions | Workspace Markdown instructions, skills, and templates |
 | Model availability | Server Pi snapshot; not necessarily live provider discovery | Bundled Pi catalog filtered to configured keys, plus cached OpenRouter account availability, limits, and prices |
 | Skill discovery | Server-side skills.sh search; leaderboard requires configuration | External skills.sh link; its current search API lacks browser CORS permission |
 
-The browser development server serves app assets; it does not turn the standalone
-app into the server-backed runtime. Browser workspace files, including Markdown AI
-resources, persist with the workspace even though browser chat state does not.
-See [Browser AI](browser-ai.md) for exact paths, limits, model refresh behavior,
-and the distinction between Markdown guidance and executable capabilities.
-Browser file tools include ranged reads and atomic batches of exact edits.
-Pi's built-in MCP/codemode remain server features. [Unkernel browser execution](browser-unkernel.md)
-provides a persistent Linux guest for interactive terminals, installed tools and
-Pi's bounded `bash` calls. Language servers installed in that guest connect to the
-editor over local stdio; no Syntaxis server or network relay is needed for that
-connection. AI panel API keys and chats remain in app memory. Terminal processes end on
-reload, while workspace files and the guest disk persist separately. Both runtimes
-show Pi's recorded tool execution times when available.
+Reloading the browser app ends terminal processes and clears AI panel credentials
+and chats. Workspace files and the Linux guest disk persist separately. Guest
+language servers connect directly to the editor over stdio.
+See [Browser AI](browser-ai.md) for file tools, model discovery, and Markdown
+resources. The [unkernel guide](browser-unkernel.md) covers the Linux guest.
 
 ## Rules for changes
 
@@ -96,11 +88,10 @@ Komi Store can update the APK; Termux backend updates remain a separate explicit
 step. Updates and rollback require a stopped backend and preserve user data. Existing
 desktop/server and standalone-browser launch commands remain unchanged.
 
-See [Android setup, releases, and acceptance](../apps/Android/README.md). ARM64 is
-the primary backend target; older ARMv7 devices are supported on a best-effort basis. Remote
-editing and Local login were confirmed before the integrated-home update. The new
-onboarding/pairing flow and broader Local workflows remain unverified on devices.
-Broader on-device acceptance checks remain outstanding.
+ARM64 is the primary backend target, with best-effort support for older ARMv7
+devices. Remote editing and Local login were confirmed before the integrated-home
+update. Device verification is still pending for the new onboarding and broader
+Local workflows. See [Android setup, releases, and acceptance](../apps/Android/README.md).
 
 ## Launch commands
 
@@ -112,10 +103,9 @@ Broader on-device acceptance checks remain outstanding.
 | `just serve-server-platform [platform] [host] [port]` | Explicit advanced server-backed Dioxus platform selection |
 | `just serve-desktop`, `just serve-mobile` | Existing server-package desktop/mobile launch targets |
 
-Old launch names (`web`, `browser`, `serve-local`, `desktop`, `mobile`, and generic
-`serve`) are removed, without aliases. Use the explicit names above in docs and
-automation. `build`, `check`, `qa`, and their platform parameters retain their
-existing meanings; they are build/validation targets, not app launch selectors.
+`just server`, `just browser`, and `just lan` are aliases for the corresponding
+`serve-*` recipes. Use the explicit names in documentation and automation.
+Dioxus's `web` platform selects a compilation target. The package selects the runtime.
 
 `serve-lan` explicitly enables login when `SYNTAXIS_PASSWORD_HASH` is nonempty,
 even if the environment requests an auth bypass. An invalid configured hash fails
@@ -135,10 +125,11 @@ The standalone browser app can be deployed on Vercel with
 enabled. Its build script provisions Rust/WASM and Dioxus CLI, builds the browser
 JavaScript bundles, and stages `apps/browser/dist`. See the
 [browser deployment instructions](../apps/browser/README.md#deploy-on-vercel).
-This deployment does not run the server app.
-Unkernel requires JSPI and cross-origin isolation: the browser Vercel configuration
-sets COOP `same-origin` and COEP `require-corp`, and `serve-browser` enables the
-matching Dioxus policy. Other static hosts need equivalent headers. Missing support produces an explicit terminal error. Guest Linux disks are origin-scoped browser data, separate from workspace files and in-memory AI keys.
+Unkernel requires JSPI and cross-origin isolation. Vercel and `serve-browser`
+both send COOP `same-origin` and COEP `require-corp`. Configure equivalent
+headers on other hosts. The terminal reports an error when the browser or
+deployment lacks this support.
+
 Guest networking defaults off on builds without a deployment relay. The browser
 terminal cog stores a Wisp relay choice in the browser. Existing workspaces can
 also select a relay through `.syntaxis/unkernel.json`. Deployments that configure

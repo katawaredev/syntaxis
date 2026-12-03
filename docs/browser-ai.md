@@ -124,8 +124,9 @@ Combined automatically loaded instructions and expanded prompts each have a
 128 KiB limit. Large resources fail explicitly rather than being silently truncated.
 
 `bash` executes commands in the same local Linux guest as the terminal; see
-[Linux execution](#linux-execution) and [Unkernel](browser-unkernel.md). Networking
-requires explicit workspace configuration. Provider keys are not passed to Linux.
+[Linux execution](#linux-execution) and [Unkernel](browser-unkernel.md). Guest
+networking uses a deployment or user-configured Wisp relay. The AI panel keeps
+its provider keys in the browser.
 The agent is told these limits. It stops after 20 turns per prompt, and response/event limits
 also apply. Pi's tool transcript is retained when continuing or branching chats.
 Completed and failed tool rows show Pi's recorded execution time when available;
@@ -175,9 +176,8 @@ active directory, with a 120-second execution limit and 2 MiB per output stream.
 Commands can modify `.git` and generated directories. File writes are published
 through the workspace event bus and retain the editor's dirty-buffer/save checks.
 Cancellation stops the process; already completed writes remain, as with the server.
-The former whole-workspace snapshot/rollback and Wasmer ten-second guest limit no
-longer apply to this path. Independent shell calls do not share shell variables or
-current directories; installed packages and guest disk files persist.
+Each call starts with fresh shell variables and a working directory of `/workspace`.
+Installed packages and guest disk files persist across calls.
 
 Git is available in the guest by default. Invoking `node`, `npm`, `python3` or
 `pip3` for the first time installs its bundled toolchain when the corresponding

@@ -1,22 +1,16 @@
 # Legacy Wasmer execution
 
-The application terminal and AI shell now use [unkernel](browser-unkernel.md).
-This document records the retained development comparison harness; these commands
-are not exposed by the default Linux terminal. Build its assets explicitly with
-`bun run build:browser-legacy-terminal` before running the Wasmer smoke test.
+The live browser terminal and AI shell use [unkernel](browser-unkernel.md).
+This page documents the legacy comparison harness, which builds and exercises
+the retired command bridge separately using the pinned
+[Wasmer SDK](https://github.com/wasmerio/wasmer-sdk).
+See [Verification and maintenance](#verification-and-maintenance) to run it.
 
+## Command reference
 
-The standalone browser app embeds [Wasmer SDK](https://github.com/wasmerio/wasmer-sdk)
-as an optional command executor, pinned in `package.json`. It adds language runtimes and packaged
-WASI/WASIX tools to the existing command console and Pi's `bash` tool. The server
-app continues to use its native terminal. Pi itself still uses the browser
-libraries and direct provider requests.
-
-## Try it
-
-Open the browser terminal's run menu and choose **Wasmer · browser tools and
-examples**, or enter `wasmer help`. `wasmer status` checks threading availability
-without downloading the runtime or a package.
+The comparison harness sends commands to the legacy bridge's execution API.
+`wasmer help` lists those commands and `wasmer status` checks threading
+availability before downloading a runtime or package. Example inputs:
 
 ```sh
 wasmer run python -- -c 'print(sum(range(100)))'
@@ -139,14 +133,10 @@ Cross-Origin-Opener-Policy: same-origin
 Cross-Origin-Embedder-Policy: require-corp
 ```
 
-`just serve-browser` enables Dioxus's `--cross-origin-policy`; browser Vercel
-headers and the static browser smoke server supply the same policy. Other static
-hosts need equivalent headers and JavaScript/Wasm MIME types. SDK, worker,
-glue, and Wasm files ship together as a Manganis folder asset, preserving their
-relative URLs. The CSP permits same-origin workers and Wasm compilation.
-Cross-origin resources must satisfy CORS/CORP; test the deployed site's external
-resources and analytics under this policy. Missing isolation leaves ordinary
-shell commands usable and gives an explicit Wasmer error.
+The smoke server supplies these headers and serves the SDK, worker, JavaScript,
+and Wasm files together to preserve their relative URLs. Its CSP permits
+same-origin workers and Wasm compilation. Without isolation, the legacy bridge
+still handles ordinary shell commands and reports an error for Wasmer commands.
 
 Guest networking is always `disabled`. Registry/package downloads use normal
 browser HTTPS fetch; Wasmer guest processes cannot access external TCP/DNS or
@@ -161,10 +151,10 @@ Neither network mode is enabled by this integration.
 
 ## Verification and maintenance
 
-Build via `bun run build:browser-terminal`; it also stages the SDK assets.
-Focused checks:
+Build the legacy bundle and stage its SDK assets before running the smoke test:
 
 ```sh
+bun run build:browser-legacy-terminal
 bun test crates/runtime-browser/bridge-src/terminal/wasmer-command.test.js
 bun run autoresearch:wasmer-smoke
 ```

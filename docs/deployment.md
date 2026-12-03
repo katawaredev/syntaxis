@@ -97,6 +97,8 @@ share host credentials.
 
 The configured UID/GID must be able to traverse and modify the required directories. Do not run the
 container as root merely to bypass permission problems.
+Create `${DATA}/syntaxis/home` with the runtime user's ownership before the first
+start. The entrypoint needs write access there to initialize Pi.
 
 ## HTTPS and reverse proxy
 
@@ -145,7 +147,12 @@ The supplied Compose files map `host.docker.internal` to the Docker host. Use
 `http://host.docker.internal:<port>` for a service published there, or a Compose service name for a
 service on a shared network.
 
-### Public origin
+### Preview domain and TLS
+
+When you open Syntaxis on loopback, the gateway can use `*.localhost` for
+previews. When you reach Syntaxis through a non-loopback address, configure a
+preview hostname for both private and shared previews. For production HTTPS,
+that hostname needs wildcard DNS and TLS.
 
 Set a dedicated preview origin:
 
@@ -159,16 +166,21 @@ Create wildcard DNS at that exact suffix:
 *.preview.example.com.  A  203.0.113.10
 ```
 
-Configure a wildcard certificate, normally with DNS-01 validation, and route the hostname to
-Syntaxis:
+Obtain a certificate for `*.preview.example.com`, normally with DNS-01
+validation, and configure your reverse proxy to serve it. With a
+host-installed Caddy and an existing certificate, use
+the [Caddy TLS directive](https://caddyserver.com/docs/caddyfile/directives/tls).
 
 ```caddyfile
 *.preview.example.com {
-    reverse_proxy syntaxis:8080
+    tls /path/to/wildcard-cert.pem /path/to/wildcard-key.pem
+    reverse_proxy 127.0.0.1:8080
 }
 ```
 
-A proxy route does not create DNS or obtain a wildcard certificate. Verify the complete path:
+For Caddy on the shared Docker network, use `syntaxis:8080` as the upstream.
+After updating `.env`, rerun your Compose `up -d` command with the same
+files you used to start Syntaxis. Verify DNS, TLS, and proxy routing:
 
 ```bash
 dig +short test.preview.example.com
@@ -209,10 +221,12 @@ not protect uncommitted work, ignored files, runtime configuration, or Pi sessio
 
 ## Updates and rollback
 
-For repeatable deployments, pin an image version:
+For repeatable deployments, set `SYNTAXIS_IMAGE` to the number of a published
+release listed in the [container registry](https://github.com/katawaredev/syntaxis/pkgs/container/syntaxis).
+Image tags use the numeric version without the Git tag's `v` prefix. For example:
 
 ```dotenv
-SYNTAXIS_IMAGE=ghcr.io/katawaredev/syntaxis:0.7.0
+SYNTAXIS_IMAGE=ghcr.io/katawaredev/syntaxis:<version>
 ```
 
 Before updating, read the [changelog](../CHANGELOG.md) and back up projects and persistent data. Then
@@ -228,6 +242,7 @@ tag and, if persistent data changed incompatibly, its matching backup.
 
 ## Development Compose
 
-`docker-compose.yml` builds the development target, mounts the source checkout, enables an insecure
-local cookie, and persists development caches. It is for a trusted local machine only. Never expose
-it to the internet; use `docker-compose.prod.yml` for deployments.
+`docker-compose.yml` builds the development target, mounts the source checkout,
+enables an insecure local cookie, and persists development caches. Use the
+[development launch command](development.md#docker-development) on a trusted
+local machine and `docker-compose.prod.yml` for deployments.

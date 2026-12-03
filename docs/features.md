@@ -1,8 +1,8 @@
 # Features and limitations
 
-This page describes the self-hosted server app. It is a single-user workspace for
-projects on a trusted server. The [browser app](../apps/browser/README.md) shares
-the interface but has different tools and limits; see the [runtime guide](runtimes.md).
+This page describes the self-hosted server app, a single-user workspace for
+projects on a trusted server. Compare it with the standalone app in the
+[runtime guide](runtimes.md).
 
 ## Projects
 
@@ -116,8 +116,8 @@ Previews are private by default. One separate share URL can be created and revok
 the private preview. Preview URLs are bearer credentials: anyone with the complete URL can use it
 while it remains active.
 
-Public previews require wildcard DNS and TLS. See
-[Application previews](deployment.md#application-previews).
+When you access Syntaxis through an HTTPS domain, both private previews and share
+links need wildcard DNS and TLS. See [Application previews](deployment.md#application-previews).
 
 ## Pi integration
 
@@ -157,15 +157,5 @@ Destructive actions have no application trash or recovery area.
 - Syntaxis runs on or beside the development machine; it is not a general SSH client.
 - The documented production client is the web application.
 - Offline editing is not supported.
-- Public previews require wildcard DNS and TLS.
 - Project scripts, tool bootstrap, terminal commands, Pi skills, and extensions can execute code as
   the runtime user.
-
-## When not to use Syntaxis
-
-Use a full IDE when deep debugging, extensions, notebooks, or large-scale manual editing matter more
-than phone ergonomics.
-
-Use an SSH/SFTP client when you mainly administer many unrelated hosts. Use a hosted development
-environment when you do not want to operate a server. Use a multi-user workspace platform when users
-must be isolated or centrally governed.

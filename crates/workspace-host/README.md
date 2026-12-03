@@ -7,7 +7,7 @@ separate transport adapter.
 
 Responsibilities are split by module:
 
-- `registry`: migrated SQLite persistence and unrestricted/allowlisted registration;
+- `registry`: JSON-backed persistence and unrestricted/allowlisted registration;
 - `path_scope`: canonical workspace-bound path resolution;
 - `files`: bounded text I/O, atomic writes, and safe mutations;
 - `watcher`: recursive, filtered, batched filesystem events.

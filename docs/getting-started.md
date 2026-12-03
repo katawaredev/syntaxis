@@ -8,8 +8,8 @@ Read the [security model](security.md) before exposing the server to a network.
 
 - Docker Engine with the Compose plugin
 - A domain and HTTPS reverse proxy
-- A host directory containing your projects
-- A host user that can read and write that directory
+- A host user with read/write access to your projects and the directory where
+  you will keep the container's persistent home
 
 The examples use `code.example.com`, `/home/dev/Projects`, and UID/GID `1000`. Replace them with your
 own values.
@@ -21,8 +21,8 @@ git clone https://github.com/katawaredev/syntaxis.git
 cd syntaxis
 ```
 
-The production Compose file uses the published image. A checkout is needed only for the deployment
-files and explicit upgrades.
+The Compose file pulls the published image. The checkout supplies the deployment
+files.
 
 ## 2. Generate a password hash
 
@@ -52,18 +52,22 @@ DATA=./data
 
 Keep the hash in single quotes so its `$` characters remain literal. Do not commit `.env`.
 
-Create the mounted directories if needed:
+Run this as the host user whose UID and GID you set in `.env`. Use `id -u` and
+`id -g` to find those IDs.
 
 ```bash
-mkdir -p /home/dev/Projects /home/dev/.ssh /home/dev/.gnupg
+mkdir -p /home/dev/Projects ./data/syntaxis/home
 ```
 
-Use `id -u` and `id -g` to find the correct IDs for your host user. Files created by Syntaxis will
-belong to that numeric user.
+If you changed `DATA`, create `syntaxis/home` under that path. Creating this
+directory before starting Compose gives the non-root container user a writable
+home for Pi, tools, and workspace state.
 
-`HOST_PROJECTS` is mounted read/write at `/Projects`. The SSH and GnuPG mounts allow existing Git
-credentials and signing to work; remove those mounts from Compose if you prefer separate container
-credentials.
+`HOST_PROJECTS` is mounted read/write at `/Projects`. By default, Compose
+also mounts your host's `.ssh` read-only and `.gnupg` read/write. To reuse
+those directories, make sure they exist under `HOST_HOME`. To keep credentials
+separate, remove both mount entries from `docker-compose.prod.yml` before
+starting and configure Git credentials inside the persistent container home.
 
 ## 4. Start Syntaxis
 
@@ -99,7 +103,7 @@ See [Deployment](deployment.md) for containerized Caddy and public preview confi
 
 Visit `https://code.example.com`, sign in, and choose:
 
-- **Open folder** to register an existing directory below `/Projects`;
+- **Open workspace folder** to register an existing directory below `/Projects`;
 - **Open Git URL** to clone a repository;
 - **New project** to run a scaffold command in a terminal.
 
@@ -120,10 +124,11 @@ docker exec -it syntaxis pi
 Complete Pi's `/login` flow or configure a supported provider. Pi data is stored in the persistent
 container home. See [Pi integration](pi-management.md).
 
-## Optional: enable public previews
+## Enable application previews
 
-Local project servers work without additional published ports, but public preview hostnames require
-wildcard DNS and TLS. Follow [Application previews](deployment.md#application-previews).
+When you reach Syntaxis through your HTTPS domain, both private previews and
+share links need a wildcard preview domain and certificate. The gateway reuses
+the Syntaxis port. Follow [Application previews](deployment.md#application-previews).
 
 ## Updating
 

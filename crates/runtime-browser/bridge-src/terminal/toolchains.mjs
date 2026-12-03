@@ -24,6 +24,31 @@ const commandFallbacks = {
   pi: ["pi"],
 };
 const piPrefix = "/home/user/.local/share/syntaxis-pi";
+const terminalHelp = `Syntaxis Browser terminal
+Alpine Linux (ARM64)
+
+Tools
+  git --version     Git is included.
+  node -v           Installs Node.js and npm on first use.
+  python3 -V        Installs Python and pip on first use.
+  pi --version      Installs the Pi coding agent on first use.
+  syntaxis-install --help   See bundled tools.
+
+Networking
+  For downloads and Git remotes, use the terminal's
+  Network settings to set a Wisp relay, then reload.
+  With a relay, try sudo apk add jq. Mise is available
+  from Alpine's community repository.
+
+Files
+  /workspace is shared with the editor.
+  Use /home/user for symlinks and hard links.
+  Files there live on the guest disk outside the editor.
+  Installed tools persist. Reload ends running processes.
+
+Run command help for shell built-ins.
+https://github.com/katawaredev/syntaxis/blob/master/docs/browser-unkernel.md
+`;
 
 async function registerToolchainFallbacks(vm, toolchain) {
   const profiles = toolchain
@@ -174,6 +199,23 @@ mv -T "$stage" "$1"
 
 export async function prepareToolchains(vm, sdk, base) {
   await installToolchain(vm, sdk, base, "git", AbortSignal.timeout(90_000));
+
+  await vm.addCommand("syntaxis-help", () => terminalHelp);
+  const profile = await vm.exec(
+    "sh",
+    [
+      "-c",
+      String.raw`cat > /etc/profile.d/syntaxis-help.sh <<'PROFILE'
+case $- in
+  *i*) alias help=syntaxis-help ;;
+esac
+PROFILE`,
+    ],
+    { cwd: "/", user: "root", signal: AbortSignal.timeout(20_000) },
+  );
+  if (profile.exitCode !== 0) {
+    throw new Error(`Could not set up browser terminal help. ${profile.stderr.trim()}`);
+  }
 
   let installing = Promise.resolve();
   await vm.addCommand("syntaxis-install", async ({ args, stdout, signal }) => {
