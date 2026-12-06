@@ -52,7 +52,11 @@ receives a grant for the selected parent. Syntaxis mounts and saves only the
 child handle for the project, and the browser may ask to renew access when the
 project is reopened from **Recent projects**. Clearing site data removes
 private projects and saved handles. Projects created on the device remain in their
-local folders.
+local folders. Private browser-storage projects save catalog metadata and
+reacquire their OPFS directory by project name instead of storing an OPFS handle
+in IndexedDB. This keeps them reopenable in browsers that cannot clone file
+system handles into IndexedDB. Picked device folders still rely on a saved handle
+in browsers that provide the directory picker.
 
 The browser's Recent Projects icons come from cached project images and technology
 markers. The browser refreshes this metadata in the background when you open a

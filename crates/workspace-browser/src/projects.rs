@@ -92,7 +92,7 @@ impl BrowserProject {
         }
     }
 
-    fn from_record(record: JsValue) -> WorkspaceResult<Self> {
+    async fn from_record(record: JsValue) -> WorkspaceResult<Self> {
         let record = record
             .dyn_into::<Array>()
             .map_err(|_| WorkspaceError::internal())?;
@@ -102,16 +102,37 @@ impl BrowserProject {
                 .as_string()
                 .ok_or_else(WorkspaceError::internal)
         };
+        let slug = string(0)?;
+        let name = string(1)?;
+        let root = string(2)?;
+        let created_ms = string(3)?.parse().map_err(|_| WorkspaceError::internal())?;
+        let local = record
+            .get(4)
+            .as_bool()
+            .ok_or_else(WorkspaceError::internal)?;
+        let saved_directory = record.get(5);
+        let directory = if !saved_directory.is_undefined() && !saved_directory.is_null() {
+            saved_directory.unchecked_into()
+        } else if local {
+            return Err(WorkspaceError::new(
+                ErrorCode::Unavailable,
+                "Reconnect this device folder to open the project.",
+            ));
+        } else {
+            // OPFS directories are stable by path, so keep only project metadata
+            // in IndexedDB and reacquire the handle. Safari cannot clone these
+            // handles into IndexedDB on some supported versions.
+            let root = private_storage_root().await?;
+            let projects = get_directory_handle(&root, PRIVATE_PROJECTS, false).await?;
+            get_directory_handle(&projects, &name, false).await?
+        };
         Ok(Self {
-            slug: string(0)?,
-            name: string(1)?,
-            root: string(2)?,
-            created_ms: string(3)?.parse().map_err(|_| WorkspaceError::internal())?,
-            local: record
-                .get(4)
-                .as_bool()
-                .ok_or_else(WorkspaceError::internal)?,
-            directory: record.get(5).unchecked_into(),
+            slug,
+            name,
+            root,
+            created_ms,
+            directory,
+            local,
         })
     }
 
@@ -122,7 +143,11 @@ impl BrowserProject {
         record.push(&JsValue::from_str(&self.root));
         record.push(&JsValue::from_str(&self.created_ms.to_string()));
         record.push(&JsValue::from_bool(self.local));
-        record.push(self.directory.as_ref());
+        // User-selected device folders need their handle restored after reload.
+        // Private OPFS project handles are reacquired by name in `from_record`.
+        if self.local {
+            record.push(self.directory.as_ref());
+        }
         record
     }
 }
@@ -385,11 +410,12 @@ pub async fn list_projects() -> WorkspaceResult<Vec<BrowserProject>> {
 }
 
 async fn read_registered_projects() -> WorkspaceResult<Vec<BrowserProject>> {
-    read_projects()
-        .await?
-        .iter()
-        .map(BrowserProject::from_record)
-        .collect()
+    let records = read_projects().await?;
+    let mut projects = Vec::with_capacity(records.length() as usize);
+    for record in records.iter() {
+        projects.push(BrowserProject::from_record(record).await?);
+    }
+    Ok(projects)
 }
 
 /// Reads the saved entry without changing the active workspace.
@@ -404,7 +430,7 @@ pub async fn registered_project(slug: &str) -> WorkspaceResult<BrowserProject> {
             "This browser project is unavailable.",
         ));
     }
-    BrowserProject::from_record(record)
+    BrowserProject::from_record(record).await
 }
 
 /// Opens a registered project by its saved child handle.
