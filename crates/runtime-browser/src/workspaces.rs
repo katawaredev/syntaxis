@@ -115,7 +115,7 @@ impl WorkspaceCatalogPort for BrowserWorkspaceCatalog {
         let root = directory.clone();
         let registered = project.is_some();
         let device_folder = project.as_ref().is_some_and(BrowserProject::is_local);
-        crate::kernel::with_workspace_cleanup(&root, device_folder, async move {
+        crate::kernel::with_workspace_cleanup(&root, &workspace.id.0, device_folder, async move {
             if let Some(project) = project {
                 project.delete_files().await?;
             } else if let Some(name) = clone_name {

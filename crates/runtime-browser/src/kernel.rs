@@ -19,6 +19,7 @@ extern "C" {
     #[wasm_bindgen(catch, js_namespace = SyntaxisBrowserKernel, js_name = removeWorkspaceData)]
     fn remove_workspace_data(
         root: &FileSystemDirectoryHandle,
+        workspace_id: &str,
         files_first: bool,
         remove: &js_sys::Function,
     ) -> Result<js_sys::Promise, JsValue>;
@@ -49,6 +50,7 @@ pub(super) fn cancel() {
 
 pub(super) async fn with_workspace_cleanup(
     root: &FileSystemDirectoryHandle,
+    workspace_id: &str,
     files_first: bool,
     remove: impl Future<Output = Result<(), AppError>> + 'static,
 ) -> Result<(), AppError> {
@@ -68,8 +70,13 @@ pub(super) async fn with_workspace_cleanup(
         );
         error(message)
     };
-    let cleanup = remove_workspace_data(root, files_first, remove.as_ref().unchecked_ref())
-        .map_err(cleanup_error)?;
+    let cleanup = remove_workspace_data(
+        root,
+        workspace_id,
+        files_first,
+        remove.as_ref().unchecked_ref(),
+    )
+    .map_err(cleanup_error)?;
     JsFuture::from(cleanup)
         .await
         .map(|_| ())

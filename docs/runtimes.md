@@ -36,7 +36,9 @@ the Linux guest. Reloading the browser ends the guest process.
 
 Reloading the browser app ends terminal and Pi processes. Workspace files and
 the Linux guest disk persist separately. Guest language servers connect directly
-to the editor over stdio.
+to the editor over stdio. The browser runtime matches guest disks by directory
+handle where supported, and uses a stable workspace key when a browser cannot
+clone handles into IndexedDB.
 See [Browser AI](browser-ai.md) for file tools, model discovery, and Markdown
 resources. Browser Codex device sign-in retries transient connection failures
 while checking for approval in the guest. The [unkernel guide](browser-unkernel.md)

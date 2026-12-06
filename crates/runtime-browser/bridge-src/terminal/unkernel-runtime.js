@@ -75,9 +75,12 @@ function checkWorkspace(revision) {
   if (revision !== workspaceRevision) throw new Error("The Linux workspace changed.");
 }
 
-async function registeredDisk(db, root) {
+async function registeredDisk(db, root, workspaceId) {
   const entries = await request(db.transaction("roots").objectStore("roots").getAll());
-  for (const entry of entries) if (await root.isSameEntry(entry.handle)) return entry.id;
+  for (const entry of entries) {
+    if (entry.handle && (await root.isSameEntry(entry.handle))) return entry.id;
+  }
+  return entries.find((entry) => entry.workspaceId === workspaceId)?.id;
 }
 
 async function writeRootRegistry(db, write) {
@@ -86,28 +89,56 @@ async function writeRootRegistry(db, write) {
     tx.oncomplete = resolve;
     tx.onabort = () => reject(tx.error ?? new Error("Could not update the Linux disk registry"));
   });
-  write(tx.objectStore("roots"));
+  try {
+    write(tx.objectStore("roots"));
+  } catch (error) {
+    await committed.catch(() => {});
+    throw error;
+  }
   await committed;
 }
 
-async function findDiskName(root) {
+function isHandleCloneError(error) {
+  return (
+    error?.name === "DataCloneError" ||
+    /object can(?:not| not) be cloned/i.test(error?.message ?? String(error))
+  );
+}
+
+async function fallbackDiskName(workspaceId) {
+  const bytes = new TextEncoder().encode(workspaceId);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  const suffix = Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `syntaxis-${suffix}`;
+}
+
+async function findDiskName(root, workspaceId) {
   // A workspace can be deleted while a terminal in another tab is starting.
   await root.keys().next();
   const db = await openRootRegistry();
   try {
-    const existing = await registeredDisk(db, root);
+    const existing = await registeredDisk(db, root, workspaceId);
     if (existing) return existing;
     const id = `syntaxis-${crypto.randomUUID()}`;
-    await writeRootRegistry(db, (store) => store.put({ id, handle: root }));
-    return id;
+    try {
+      await writeRootRegistry(db, (store) => store.put({ id, handle: root }));
+      return id;
+    } catch (error) {
+      if (!isHandleCloneError(error)) throw error;
+      // Some Safari builds cannot clone FileSystemDirectoryHandle into IndexedDB.
+      // Keep a stable workspace-to-disk mapping using cloneable metadata instead.
+      const fallbackId = await fallbackDiskName(workspaceId);
+      await writeRootRegistry(db, (store) => store.put({ id: fallbackId, workspaceId }));
+      return fallbackId;
+    }
   } finally {
     db.close();
   }
 }
 
-function openDisk(root) {
+function openDisk(root, workspaceId) {
   return navigator.locks.request(ROOT_REGISTRY_LOCK, async () => {
-    const name = await findDiskName(root);
+    const name = await findDiskName(root, workspaceId);
     let release;
     let locked;
     const acquired = new Promise((resolve, reject) => {
@@ -134,13 +165,13 @@ function openDisk(root) {
   });
 }
 
-function removeWorkspaceData(root, filesFirst, remove) {
+function removeWorkspaceData(root, workspaceId, filesFirst, remove) {
   const result = starting.then(async () => {
     if (current && (await root.isSameEntry(current.root))) await closeCurrent();
     await navigator.locks.request(ROOT_REGISTRY_LOCK, async () => {
       const db = await openRootRegistry();
       try {
-        const name = await registeredDisk(db, root);
+        const name = await registeredDisk(db, root, workspaceId);
         if (!name) {
           await remove();
           return;
@@ -250,15 +281,36 @@ async function networkSettings() {
   return { relay: config.wisp ?? "", demo: defaultRelay() || null };
 }
 
-async function requireGuestNetwork(config, relayReady) {
+async function waitForRelayHealth(health, local) {
+  const timeoutMs = local ? 3000 : 90_000;
+  const deadline = performance.now() + timeoutMs;
+  while (true) {
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) return false;
+    try {
+      const response = await fetch(health, {
+        mode: "cors",
+        cache: "no-store",
+        signal: AbortSignal.timeout(Math.min(local ? 3000 : 10_000, remaining)),
+      });
+      if (response.ok) return true;
+    } catch {}
+    if (local) return false;
+    const delay = Math.min(1000, deadline - performance.now());
+    if (delay <= 0) return false;
+    await new Promise((resolve) => setTimeout(resolve, delay));
+  }
+}
+
+async function requireGuestNetwork(config, ensureRelayReady) {
   if (!config.wisp) {
     throw new Error(
       "Linux networking is unavailable. Use just serve-browser locally or configure a Wisp relay in Settings → Wisp relay, then reload.",
     );
   }
-  if ((await relayReady) === false) {
+  if (ensureRelayReady && (await ensureRelayReady()) === false) {
     throw new Error(
-      "The development Wisp relay could not be reached. Check that just serve-browser is running, then reload this tab.",
+      "The Wisp relay did not become ready. Check Settings → Wisp relay, then retry.",
     );
   }
 }
@@ -295,21 +347,28 @@ export async function ensureKernel(workspaceId) {
     if (!globalThis.crossOriginIsolated)
       throw new Error("Unkernel requires cross-origin isolation (COOP/COEP headers)");
     let relayReady;
+    let relayState;
+    let probeRelay;
     if (config.wisp && config.wisp === fallbackRelay) {
       const health = new URL("/health", config.wisp);
       const local = health.protocol === "ws:";
-      // Wake the hosted relay without blocking offline guest operations.
       health.protocol = local ? "http:" : "https:";
-      relayReady = fetch(health, {
-        mode: local ? "cors" : "no-cors",
-        cache: "no-store",
-        signal: AbortSignal.timeout(local ? 3000 : 65_000),
-      }).then(
-        (response) => !local || response.ok,
-        () => !local,
-      );
+      probeRelay = () => {
+        relayState = "checking";
+        relayReady = waitForRelayHealth(health, local).then((ready) => {
+          relayState = ready ? "ready" : "failed";
+          return ready;
+        });
+        return relayReady;
+      };
+      probeRelay();
     }
-    const { name, release } = await openDisk(root);
+    const ensureRelayReady = async () => {
+      if (!probeRelay) return undefined;
+      if (relayState === "failed") probeRelay();
+      return relayReady;
+    };
+    const { name, release } = await openDisk(root, workspaceId);
     const changes = new Map();
     let timer;
     const flush = () => {
@@ -347,7 +406,7 @@ export async function ensureKernel(workspaceId) {
       vm.output.pipeTo(new WritableStream({ write() {} })).catch(() => {});
       await prepareToolchains(vm, sdk, base);
       await vm.addCommand("syntaxis-require-network", () =>
-        requireGuestNetwork(config, relayReady),
+        requireGuestNetwork(config, ensureRelayReady),
       );
       const prepareDependencies = workspaceDependencies(vm, root);
       await vm.addCommand("syntaxis-node-deps", async () => {
@@ -368,7 +427,10 @@ export async function ensureKernel(workspaceId) {
         sessions: new Map(),
         connections: new Set(),
         config,
-        relayReady,
+        get relayReady() {
+          return relayReady;
+        },
+        ensureRelayReady,
         name,
         languageEndpoints: new Map(),
         languageProcesses: 0,
@@ -676,7 +738,7 @@ globalThis.SyntaxisBrowserKernel = {
       throw new Error("The Linux workspace changed.");
     }
     if (operation === "start" && args[1] === "oauth") {
-      await requireGuestNetwork(context.config, context.relayReady);
+      await requireGuestNetwork(context.config, context.ensureRelayReady);
       if (context !== current) throw new Error("The Linux workspace changed.");
     }
     if (operation === "list") {
@@ -704,7 +766,7 @@ globalThis.SyntaxisBrowserKernel = {
       const root = await activeRoot();
       const db = await openRootRegistry();
       try {
-        const disk = await registeredDisk(db, root);
+        const disk = await registeredDisk(db, root, workspace.id);
         checkWorkspace(revision);
         if (!disk) return [];
       } finally {

@@ -10,6 +10,10 @@ the project's guest disk. When the app updates its pinned Pi version, it
 installs that version separately and continues using the project's existing
 chats and credentials.
 
+The browser runtime keeps guest-disk identity by directory handle where
+supported. When a browser cannot clone handles into IndexedDB, it uses a stable
+workspace key so the same project's Pi sessions and credentials remain available.
+
 ## Sign in
 
 Open **AI → Settings → Provider accounts** and choose a sign-in method. For
@@ -25,6 +29,9 @@ its existing session before it picks up the change.
 
 The local and demo Syntaxis relays allow the pinned Pi providers' reviewed
 [public API and sign-in hosts](../services/wisp/provider-hosts.mjs).
+Before subscription OAuth, the default hosted relay's `/health` endpoint is
+checked for up to 90 seconds so a sleeping instance can wake. If it does not
+become healthy, retry sign-in to start a fresh check.
 For Azure OpenAI deployments, private GitHub Enterprise domains, and other
 custom endpoints, configure a trusted relay in **Settings → Wisp relay**.
 Reload the browser app after changing the relay.
