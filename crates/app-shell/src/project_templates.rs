@@ -1,13 +1,12 @@
 use syntaxis_ui::prelude::ProjectTemplateIcon;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) enum ProjectTemplate {
+pub enum ProjectTemplate {
     #[default]
     Empty,
     Rust,
     Python,
     Go,
-    Deno,
     Bun,
     Nodejs,
     DotnetConsole,
@@ -27,7 +26,6 @@ pub(crate) enum ProjectTemplate {
     TanstackStart,
     ReactRouter,
     Hono,
-    Fresh,
     AspNetApi,
     Aspire,
     Django,
@@ -71,7 +69,7 @@ pub(crate) const CATEGORIES: [TemplateCategory; 4] = [
     TemplateCategory::Native,
 ];
 
-pub(crate) const TEMPLATES: [TemplateDefinition; 30] = [
+pub(crate) const TEMPLATES: &[TemplateDefinition] = &[
     template(
         ProjectTemplate::Empty,
         "Empty",
@@ -105,14 +103,6 @@ pub(crate) const TEMPLATES: [TemplateDefinition; 30] = [
         Some(
             "mise x go@latest -- sh -lc 'go mod init \"$(basename \"$PWD\")\"' && mise use -y go@latest",
         ),
-    ),
-    template(
-        ProjectTemplate::Deno,
-        "Deno",
-        "Deno starter",
-        ProjectTemplateIcon::Deno,
-        TemplateCategory::Basics,
-        Some("mise x deno@latest -- deno init . && mise use -y deno@latest"),
     ),
     template(
         ProjectTemplate::Bun,
@@ -275,14 +265,6 @@ pub(crate) const TEMPLATES: [TemplateDefinition; 30] = [
         Some("mise x node@lts -- npx --yes create-hono@latest . && mise use -y node@lts"),
     ),
     template(
-        ProjectTemplate::Fresh,
-        "Fresh",
-        "Interactive Deno app",
-        ProjectTemplateIcon::Fresh,
-        TemplateCategory::Web,
-        Some("mise x deno@latest -- deno run -Ar jsr:@fresh/init . && mise use -y deno@latest"),
-    ),
-    template(
         ProjectTemplate::AspNetApi,
         "ASP.NET Core API",
         "Minimal Web API",
@@ -350,7 +332,8 @@ const fn template(
 
 pub(crate) fn definition(template: ProjectTemplate) -> TemplateDefinition {
     TEMPLATES
-        .into_iter()
+        .iter()
+        .copied()
         .find(|definition| definition.template == template)
         .unwrap_or(TEMPLATES[0])
 }
@@ -367,12 +350,6 @@ pub(crate) fn matches(template: &TemplateDefinition, query: &str) -> bool {
             .contains(&query)
 }
 
-pub(crate) fn category_has_matches(category: TemplateCategory, query: &str) -> bool {
-    TEMPLATES
-        .iter()
-        .any(|template| template.category == category && matches(template, query))
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -381,7 +358,6 @@ mod tests {
 
     #[test]
     fn catalog_is_unique_and_retains_interactive_starters() {
-        assert_eq!(TEMPLATES.len(), 30);
         assert_eq!(
             TEMPLATES
                 .iter()

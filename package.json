@@ -24,7 +24,7 @@
     "autoresearch:preview-smoke": "node autoresearch/preview-smoke.mjs",
     "autoresearch:wasmer-smoke": "bun autoresearch/wasmer-smoke.mjs",
     "autoresearch:unkernel-smoke": "node autoresearch/unkernel-smoke.mjs",
-    "autoresearch:browser-smoke:dist": "BROWSER_DIST=target/dx/syntaxis-browser/debug/web/public bun autoresearch/browser-smoke.mjs",
+    "autoresearch:browser-smoke:dist": "BROWSER_DIST=target/dx/syntaxis-browser/release/web/public bun autoresearch/browser-smoke.mjs",
     "autoresearch:recent-projects": "bun autoresearch/recent-projects.mjs",
     "autoresearch:test": "bun test autoresearch/*.test.js",
     "autoresearch:verify": "bun autoresearch/verify.mjs",

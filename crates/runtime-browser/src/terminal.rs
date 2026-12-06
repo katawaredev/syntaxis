@@ -7,8 +7,11 @@ use syntaxis_module_terminal::{
     TerminalCommandResult, TerminalCommandRunnerPort, TerminalCommandsPort, TerminalNetworkPort,
     TerminalNetworkSettings,
 };
-use syntaxis_terminal::{RunCommand, justfile_commands, makefile_commands, package_json_commands};
-use syntaxis_workspace::{EntryKind, RelativePath, WorkspaceFiles, WorkspaceRecord};
+use syntaxis_terminal::{
+    RunCommand, cargo_commands, django_commands, justfile_commands, makefile_commands,
+    package_json_commands,
+};
+use syntaxis_workspace::{EntryKind, ErrorCode, RelativePath, WorkspaceFiles, WorkspaceRecord};
 use syntaxis_workspace_browser::OpfsWorkspaceFiles;
 
 use crate::{
@@ -16,7 +19,8 @@ use crate::{
     kernel,
 };
 
-const MAX_COMMAND_MANIFEST_BYTES: u64 = 512 * 1024;
+const MAX_COMMAND_MANIFEST_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_COMMANDS: usize = 200;
 
 #[derive(Clone)]
 pub struct BrowserTerminalAdapter {
@@ -100,52 +104,83 @@ impl TerminalCommandsPort for BrowserTerminalAdapter {
     }
 }
 
-async fn discover_commands(
+pub(super) async fn discover_commands(
     files: &OpfsWorkspaceFiles,
     workspace: &WorkspaceRecord,
 ) -> Result<Vec<RunCommand>, AppError> {
-    let entries = files
-        .list(workspace, &RelativePath::root())
-        .await
-        .map_err(workspace_terminal_error)?;
-    let sibling_names = entries
-        .iter()
-        .map(|entry| entry.name.clone())
-        .collect::<Vec<_>>();
-    let mut commands = vec![RunCommand {
-        id: "browser:linux-status".to_owned(),
-        label: "Linux · system information".to_owned(),
-        command: "uname -a; df -h; command -v apk".to_owned(),
-        custom: false,
-    }];
-    let mut seen = HashSet::new();
-    for entry in entries {
-        if entry.kind != EntryKind::File {
-            continue;
-        }
-        let detected = match entry.name.as_str() {
-            "package.json" => files
-                .read_text(workspace, &entry.path, MAX_COMMAND_MANIFEST_BYTES)
-                .await
-                .map(|file| package_json_commands(&file.content, &sibling_names)),
-            "Justfile" | "justfile" | ".justfile" => files
-                .read_text(workspace, &entry.path, MAX_COMMAND_MANIFEST_BYTES)
-                .await
-                .map(|file| justfile_commands(&file.content)),
-            "GNUmakefile" | "Makefile" | "makefile" => files
-                .read_text(workspace, &entry.path, MAX_COMMAND_MANIFEST_BYTES)
-                .await
-                .map(|file| makefile_commands(&file.content)),
-            _ => continue,
-        }
-        .map_err(workspace_terminal_error)?;
-        for command in detected {
-            if seen.insert(command.command.clone()) {
-                commands.push(command);
+    let mut commands = Vec::new();
+    if let Some(justfile) =
+        read_manifest(files, workspace, &["Justfile", "justfile", ".justfile"]).await?
+    {
+        commands.extend(justfile_commands(&justfile));
+    }
+    if let Some(package) = read_manifest(files, workspace, &["package.json"]).await? {
+        let mut lockfiles = Vec::new();
+        for name in ["bun.lock", "bun.lockb", "pnpm-lock.yaml", "yarn.lock"] {
+            if has_file(files, workspace, name).await? {
+                lockfiles.push(name.to_owned());
             }
         }
+        commands.extend(package_json_commands(&package, &lockfiles));
     }
-    Ok(commands)
+    if let Some(makefile) =
+        read_manifest(files, workspace, &["GNUmakefile", "Makefile", "makefile"]).await?
+    {
+        commands.extend(makefile_commands(&makefile));
+    }
+    if has_file(files, workspace, "Cargo.toml").await? {
+        commands.extend(cargo_commands());
+    }
+    if has_file(files, workspace, "manage.py").await? {
+        commands.extend(django_commands());
+    }
+    let mut seen = HashSet::new();
+    Ok(commands
+        .into_iter()
+        .filter(|command| seen.insert(command.command.clone()))
+        .take(MAX_COMMANDS)
+        .collect())
+}
+
+async fn read_manifest(
+    files: &OpfsWorkspaceFiles,
+    workspace: &WorkspaceRecord,
+    names: &[&str],
+) -> Result<Option<String>, AppError> {
+    for name in names {
+        let path = RelativePath::try_from(*name).map_err(workspace_terminal_error)?;
+        match files
+            .read_text(workspace, &path, MAX_COMMAND_MANIFEST_BYTES)
+            .await
+        {
+            Ok(file) => return Ok(Some(file.content)),
+            Err(error)
+                if matches!(
+                    error.code,
+                    ErrorCode::NotFound
+                        | ErrorCode::InvalidPath
+                        | ErrorCode::TooLarge
+                        | ErrorCode::UnsupportedEncoding
+                ) => {}
+            Err(error) => return Err(workspace_terminal_error(error)),
+        }
+    }
+    Ok(None)
+}
+
+async fn has_file(
+    files: &OpfsWorkspaceFiles,
+    workspace: &WorkspaceRecord,
+    name: &str,
+) -> Result<bool, AppError> {
+    let path = RelativePath::try_from(name).map_err(workspace_terminal_error)?;
+    match files.stat(workspace, &path).await {
+        Ok(entry) => Ok(entry.kind == EntryKind::File),
+        Err(error) if matches!(error.code, ErrorCode::NotFound | ErrorCode::InvalidPath) => {
+            Ok(false)
+        }
+        Err(error) => Err(workspace_terminal_error(error)),
+    }
 }
 
 fn workspace_terminal_error(error: syntaxis_workspace::WorkspaceError) -> AppError {

@@ -88,8 +88,9 @@ use git_actions::{
 use location::location_command;
 use overlays::FilesOverlays;
 use preview::{
-    CsvPreview, EditorStatus, EmptyEditor, ImagePreview, MarkdownPreview, SafeSvgPreview,
-    UnsupportedPreview, file_glyph, file_label, is_csv, is_markdown, is_svg,
+    CsvPreview, EditorStatus, EmptyEditor, HtmlPreview, ImagePreview, MarkdownPreview,
+    SafeSvgPreview, UnsupportedPreview, file_glyph, file_label, is_csv, is_html, is_markdown,
+    is_svg,
 };
 pub use preview::{render_markdown, render_markdown_preserving_newlines};
 use search::WorkspaceSearchResult;
@@ -193,6 +194,7 @@ fn WorkspaceFiles(
     let mut word_wrap = use_signal(|| false);
     let mut line_numbers = use_signal(|| true);
     let mut markdown_preview = use_signal(|| false);
+    let mut html_preview = use_signal(|| false);
     let mut svg_preview = use_signal(|| false);
     let mut csv_preview = use_signal(|| false);
     let show_ignored = use_signal(|| false);
@@ -435,6 +437,9 @@ fn WorkspaceFiles(
     let active_markdown = active_buffer
         .as_ref()
         .is_some_and(|buffer| is_markdown(&buffer.path));
+    let active_html = active_buffer
+        .as_ref()
+        .is_some_and(|buffer| is_html(&buffer.path));
     let active_svg = active_buffer
         .as_ref()
         .is_some_and(|buffer| is_svg(&buffer.path));
@@ -443,6 +448,7 @@ fn WorkspaceFiles(
         .is_some_and(|buffer| is_csv(&buffer.path));
     let showing_preview = diff().is_none()
         && ((active_markdown && markdown_preview())
+            || (active_html && html_preview())
             || (active_svg && svg_preview())
             || (active_csv && csv_preview()));
     let editor_interactive = diff().is_none() && !showing_preview;
@@ -727,6 +733,16 @@ fn WorkspaceFiles(
                                 pressed: markdown_preview(),
                                 onclick: move |_| {
                                     markdown_preview.toggle();
+                                    search_panel.set(false);
+                                },
+                            }
+                        } else if diff().is_none() && active_html {
+                            IconButton {
+                                label: if html_preview() { "Show HTML source" } else { "Show HTML preview" },
+                                icon: if html_preview() { AppIcon::Code } else { AppIcon::Eye },
+                                pressed: html_preview(),
+                                onclick: move |_| {
+                                    html_preview.toggle();
                                     search_panel.set(false);
                                 },
                             }
@@ -1110,6 +1126,7 @@ fn WorkspaceFiles(
                 EditorPane {
                     active_document,
                     active_markdown,
+                    active_html,
                     active_svg,
                     active_csv,
                     initial_loading,
@@ -1121,6 +1138,7 @@ fn WorkspaceFiles(
                         loading_path,
                         diff,
                         markdown_preview,
+                        html_preview,
                         svg_preview,
                         csv_preview,
                         language_service_connections,

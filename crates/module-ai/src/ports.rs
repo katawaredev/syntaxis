@@ -219,6 +219,9 @@ pub trait AiManagedFeaturePort: Send + Sync {
 
 #[async_trait(?Send)]
 pub trait AiProviderAuthPort: Send + Sync {
+    fn credential_storage_notice(&self) -> Option<&'static str> {
+        None
+    }
     async fn list(&self, workspace: &WorkspaceRecord) -> Result<Vec<AiProviderAccount>, AppError>;
     async fn start(
         &self,

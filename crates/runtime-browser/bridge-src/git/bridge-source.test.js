@@ -98,7 +98,15 @@ beforeEach(async () => {
   requests = [];
   Object.defineProperty(globalThis, "navigator", {
     configurable: true,
-    value: { storage: { getDirectory: async () => storage } },
+    value: {
+      storage: { getDirectory: async () => storage },
+      locks: {
+        request: async (_name, { signal }, callback) => {
+          signal.throwIfAborted();
+          return callback();
+        },
+      },
+    },
   });
   globalThis.__SYNTAXIS_BROWSER_WORKSPACE_ROOT__ = undefined;
   globalThis.fetch = async (url, options) => {
@@ -155,7 +163,10 @@ async function clone(name, mode = "full", url = "https://github.test/org/repo.gi
 
 test("full clone, edit, stage, commit, push and fetch use a real Git remote", async () => {
   const directory = await clone("roundtrip");
-  expect(await bridge.listProjects()).toEqual(["roundtrip"]);
+  const marker = await (
+    await directory.getDirectoryHandle(".git")
+  ).getFileHandle("syntaxis-complete");
+  expect(await (await marker.getFile()).text()).toBe("1");
   expect((await bridge.repository()).branch).toBe("main");
   const file = await directory.getFileHandle("README.md");
   const writer = await file.createWritable();
@@ -273,7 +284,55 @@ test("shallow clones retain shallow metadata and cannot overwrite an existing pr
   const directory = await clone("shallow", "shallow");
   expect(await (await directory.getDirectoryHandle(".git")).getFileHandle("shallow")).toBeTruthy();
   await expect(clone("shallow")).rejects.toThrow("destination already exists");
-  expect(await bridge.listProjects()).toEqual(["shallow"]);
+  const marker = await (
+    await directory.getDirectoryHandle(".git")
+  ).getFileHandle("syntaxis-complete");
+  expect(await (await marker.getFile()).text()).toBe("1");
+});
+
+test("a device clone registers the checked-out child and keeps the parent out of the workspace", async () => {
+  const parent = new Directory("Projects");
+  const sibling = await parent.getFileHandle("keep.txt", { create: true });
+  const request = {
+    url: "https://github.test/org/repo.git",
+    destination_parent: "/",
+    directory_name: "local-repo",
+    mode: "shallow",
+  };
+  async function checkClone(register, name = request.directory_name) {
+    const id = bridge.startLocalClone({ ...request, directory_name: name }, parent, register);
+    let status;
+    do {
+      status = await bridge.cloneStatus(id);
+    } while (!status.done);
+    bridge.finishClone(id);
+    return status;
+  }
+
+  const status = await checkClone(async (child) => {
+    expect(child).toBe(await parent.getDirectoryHandle("local-repo"));
+    expect(await (await (await child.getFileHandle("README.md")).getFile()).text()).toBe(
+      git("--git-dir", remote, "show", "HEAD:README.md"),
+    );
+    const dotGit = await child.getDirectoryHandle(".git");
+    expect(await dotGit.getFileHandle("shallow")).toBeTruthy();
+    return "browser-project-local-repo";
+  });
+  expect(status.error).toBeNull();
+  expect(status.slug).toBe("browser-project-local-repo");
+  await expect(storage.getDirectoryHandle(".syntaxis-repositories")).rejects.toThrow("Missing");
+
+  const duplicate = await checkClone(() => {
+    throw new Error("Should never register an existing directory.");
+  });
+  expect(duplicate.error).toContain("destination already exists");
+  expect(await parent.getDirectoryHandle("local-repo")).toBeTruthy();
+  const rejected = await checkClone(() => {
+    throw new Error("Could not save project record.");
+  }, "rejected");
+  expect(rejected.error).toBe("Could not save project record.");
+  await expect(parent.getDirectoryHandle("rejected")).rejects.toThrow("Missing");
+  expect(await parent.getFileHandle("keep.txt")).toBe(sibling);
 });
 
 test("cancellation cleans up the new clone and leaves unrelated workspace files alone", async () => {
@@ -302,7 +361,8 @@ test("cancellation cleans up the new clone and leaves unrelated workspace files 
   } while (!result.done);
   expect(result.cancelled).toBe(true);
   expect(await storage.getFileHandle("keep.txt")).toBe(sentinel);
-  expect(await bridge.listProjects()).toEqual([]);
+  const projects = await storage.getDirectoryHandle(".syntaxis-repositories");
+  await expect(projects.getDirectoryHandle("cancelled")).rejects.toThrow("Missing");
   expect((await bridge.cloneStatus(id)).cancelled).toBe(true);
   bridge.finishClone(id);
 });

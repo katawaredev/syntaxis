@@ -103,9 +103,9 @@ See [Deployment](deployment.md) for containerized Caddy and public preview confi
 
 Visit `https://code.example.com`, sign in, and choose:
 
-- **Open workspace folder** to register an existing directory below `/Projects`;
-- **Open Git URL** to clone a repository;
-- **New project** to run a scaffold command in a terminal.
+- **Open Workspace** to register an existing directory below `/Projects`.
+- **Open Git URL** to clone a repository.
+- **New Project** to run a scaffold command in a terminal.
 
 Registering a folder does not copy it. Removing a workspace keeps its files unless you explicitly
 choose to delete them.

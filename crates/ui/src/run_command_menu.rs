@@ -8,6 +8,7 @@ pub fn RunCommandMenu(
     commands: Vec<RunCommand>,
     mut open: Signal<bool>,
     loading: bool,
+    #[props(default)] load_error: Option<String>,
     disabled: bool,
     #[props(default)] disabled_reason: Option<String>,
     #[props(default = true)] show_add: bool,
@@ -29,7 +30,9 @@ pub fn RunCommandMenu(
                 on_toggle: move |()| open.toggle(),
             }
             MenuContent { class: "right-0 max-h-[min(32rem,calc(100svh-4rem))] w-72 overflow-y-auto",
-                if loading && commands.is_empty() {
+                if let Some(message) = load_error.as_deref() {
+                    div { class: "px-2 py-2 text-xs text-destructive", role: "status", "{message}" }
+                } else if loading && commands.is_empty() {
                     div { class: "px-2 py-2 text-xs text-muted-foreground",
                         "Detecting project commands…"
                     }
@@ -47,7 +50,7 @@ pub fn RunCommandMenu(
                     DropdownMenuItem::<usize> {
                         value: index,
                         index,
-                        disabled,
+                        disabled: disabled || loading,
                         on_select: {
                             let command = command.clone();
                             move |_| on_run.call(command.clone())

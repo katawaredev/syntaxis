@@ -56,6 +56,10 @@ pub fn ProjectLanguageBadge(
 )]
 fn technology_icon(technology: WorkspaceTechnology, size: u32) -> Element {
     match technology {
+        WorkspaceTechnology::Go => language_icon("Go", size),
+        WorkspaceTechnology::Python => language_icon("Python", size),
+        WorkspaceTechnology::Rust => language_icon("Rust", size),
+        WorkspaceTechnology::Typescript => language_icon("TypeScript", size),
         WorkspaceTechnology::Angular => rsx! {
             color::AngularIcon { size }
         },
@@ -70,9 +74,6 @@ fn technology_icon(technology: WorkspaceTechnology, size: u32) -> Element {
         },
         WorkspaceTechnology::Composer => rsx! {
             color::Composer { size }
-        },
-        WorkspaceTechnology::Deno => rsx! {
-            monochrome::Deno { size }
         },
         WorkspaceTechnology::Django => rsx! {
             color::DjangoIcon { size }

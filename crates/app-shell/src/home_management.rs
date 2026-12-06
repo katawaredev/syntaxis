@@ -181,7 +181,9 @@ pub(crate) fn ManagedRecentProjects(
             ManagementDialog::UpdateTools(workspace) => rsx! { ToolTerminalDialog { workspace, command: UPDATE_TOOLS_COMMAND, title: "Update tools", description: "Upgrade project-local mise tools within their configured version ranges.", dialog, on_notice } },
             ManagementDialog::Notes(workspace) => rsx! { NotesDialog { workspace, dialog, on_notice } },
             ManagementDialog::Cleanup(workspace) => rsx! { CleanupDialog { workspace, dialog, on_changed, on_notice } },
-            ManagementDialog::Delete(workspace) => rsx! { DeleteDialog { workspace, dialog, on_changed, on_notice } },
+            ManagementDialog::Delete(workspace) => rsx! { DeleteDialog {
+                workspace, on_close: move |()| dialog.set(ManagementDialog::None), on_changed, on_notice,
+            } },
             ManagementDialog::RuntimeCleanup => rsx! { RuntimeCleanupDialog { dialog, on_notice } },
         }
     }
@@ -239,6 +241,69 @@ fn RuntimeAction(
 }
 
 #[component]
+fn ProjectActions(name: String, children: Element) -> Element {
+    let label = format!("Project actions for {name}");
+    rsx! {
+        details { class: "relative mr-1 shrink-0",
+            summary { class: "touch-target grid size-8 cursor-pointer list-none place-items-center rounded-lg text-muted-foreground hover:bg-accent", title: label.clone(), "aria-label": label,
+                Icon { icon: AppIcon::MoreVertical, size: 15 }
+            }
+            div { class: "absolute right-0 z-40 mt-1 w-42 rounded-lg border border-border bg-popover p-1 shadow-xl",
+                {children}
+            }
+        }
+    }
+}
+
+#[component]
+pub(crate) fn RecentWorkspaceRow(
+    workspace: WorkspaceRecord,
+    on_changed: EventHandler<()>,
+    on_notice: EventHandler<(String, Tone)>,
+) -> Element {
+    let services = use_context::<AppServices>();
+    let catalog = services.workspace_catalog();
+    let can_remove = catalog.is_some_and(|port| port.supports_removing_from_recents());
+    let can_delete = catalog.is_some_and(|port| port.supports_deleting_project_files(&workspace));
+    let available = workspace.availability == WorkspaceAvailability::Available;
+    let mut confirm_delete = use_signal(|| false);
+    rsx! {
+        article { class: "flex min-h-20 min-w-0 items-center rounded-xl border border-border bg-card hover:bg-accent/60",
+            Link {
+                class: if available { "flex min-w-0 flex-1 items-center gap-3 self-stretch px-4 py-3" } else { "flex min-w-0 flex-1 items-center gap-3 self-stretch px-4 py-3 opacity-65" },
+                to: Route::for_workspace_section(workspace.slug.clone(), workspace.last_section),
+                onclick: move |event: MouseEvent| if !available { event.prevent_default(); },
+                ProjectIcon { name: workspace.name.clone(), icon: workspace.icon.clone() }
+                div { class: "min-w-0 flex-1",
+                    strong { class: "block truncate text-sm", "{workspace.name}" }
+                    small { class: "block truncate font-mono text-[11px] text-muted-foreground", "{workspace.root}" }
+                }
+                if workspace.availability == WorkspaceAvailability::Missing {
+                    StatusBadge { label: "Missing", tone: Tone::Destructive }
+                } else if workspace.availability == WorkspaceAvailability::Checking {
+                    StatusBadge { label: "Checking", tone: Tone::Neutral }
+                }
+            }
+            if can_remove || can_delete {
+                ProjectActions { name: workspace.name.clone(),
+                    RuntimeAction {
+                        label: if can_delete { "Delete…" } else { "Remove from Recent…" },
+                        destructive: can_delete,
+                        disabled: false,
+                        onclick: move |_| confirm_delete.set(true),
+                    }
+                }
+            }
+        }
+        if confirm_delete() {
+            DeleteDialog {
+                workspace, on_close: move |()| confirm_delete.set(false), on_changed, on_notice,
+            }
+        }
+    }
+}
+
+#[component]
 fn ManagedWorkspaceRow(
     workspace: WorkspaceRecord,
     local_label: bool,
@@ -275,11 +340,7 @@ fn ManagedWorkspaceRow(
                 }
                 ProjectMetadata { workspace: workspace.clone(), desktop: true }
             }
-            details { class: "relative mr-1 shrink-0",
-                summary { class: "touch-target grid size-8 cursor-pointer list-none place-items-center rounded-lg text-muted-foreground hover:bg-accent", title: format!("Project actions for {}", workspace.name), "aria-label": format!("Project actions for {}", workspace.name),
-                    Icon { icon: AppIcon::MoreVertical, size: 15 }
-                }
-                div { class: "absolute right-0 z-40 mt-1 w-42 rounded-lg border border-border bg-popover p-1 shadow-xl",
+            ProjectActions { name: workspace.name.clone(),
                     if !missing {
                         RuntimeAction { label: "Bootstrap", disabled: !managed_toolchains || refreshing() || !available, onclick: { let workspace = workspace.clone(); move |_| on_dialog.call(ManagementDialog::Bootstrap(workspace.clone())) } }
                         RuntimeAction { label: "Update tools", disabled: !managed_toolchains || refreshing() || !available, onclick: { let workspace = workspace.clone(); move |_| on_dialog.call(ManagementDialog::UpdateTools(workspace.clone())) } }
@@ -307,7 +368,6 @@ fn ManagedWorkspaceRow(
                     } }
                     if !missing { RuntimeAction { label: "Cleanup files", destructive: true, disabled: refreshing() || !available, onclick: { let workspace = workspace.clone(); move |_| on_dialog.call(ManagementDialog::Cleanup(workspace.clone())) } } }
                     RuntimeAction { label: if missing { "Remove" } else { "Delete" }, destructive: true, disabled: refreshing(), onclick: { let workspace = workspace.clone(); move |_| on_dialog.call(ManagementDialog::Delete(workspace.clone())) } }
-                }
             }
         }
     }
@@ -543,33 +603,60 @@ fn CleanupDialog(
 #[component]
 fn DeleteDialog(
     workspace: WorkspaceRecord,
-    mut dialog: Signal<ManagementDialog>,
+    on_close: EventHandler<()>,
     on_changed: EventHandler<()>,
     on_notice: EventHandler<(String, Tone)>,
 ) -> Element {
     let services = use_context::<AppServices>();
-    let management = services
-        .workspace_management()
-        .cloned()
-        .expect("workspace removal requires a workspace management port");
+    let management = services.workspace_management().cloned();
+    let catalog = services.workspace_catalog().cloned();
+    let managed = management.is_some();
+    let can_remove = managed
+        || catalog
+            .as_ref()
+            .is_some_and(|port| port.supports_removing_from_recents());
+    let can_delete = managed
+        || catalog
+            .as_ref()
+            .is_some_and(|port| port.supports_deleting_project_files(&workspace));
     let mut delete_files = use_signal(|| false);
     let mut confirmed = use_signal(|| false);
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let mut delete_files_failed = use_signal(|| false);
+    let remove_files = delete_files() && !delete_files_failed();
     rsx! { Modal {
         title: format!("Remove {}?", workspace.name),
         description: "The workspace will be removed from your recent projects.",
-        on_close: move |()| if !busy() { dialog.set(ManagementDialog::None) },
+        on_close: move |()| if !busy() { on_close.call(()) },
         DialogForm {
-            label { class: "flex items-start gap-2 rounded-lg border border-border p-3",
-                Checkbox { checked: delete_files(), disabled: busy(), aria_label: "Also delete project files", on_checked_change: move |checked| { delete_files.set(checked); confirmed.set(false); delete_files_failed.set(false); error.set(None); } }
-                span { strong { class: "block", "Also delete project files" } small { class: "mt-1 block text-[11px] text-muted-foreground", "This cannot be undone." } }
+            if can_delete {
+                label { class: "flex items-start gap-2 rounded-lg border border-border p-3", r#for: "remove-workspace-files",
+                    Checkbox {
+                        id: "remove-workspace-files",
+                        checked: delete_files(),
+                        disabled: busy(),
+                        aria_label: "Also delete project files",
+                        on_checked_change: move |checked| {
+                            delete_files.set(checked);
+                            confirmed.set(false);
+                            delete_files_failed.set(false);
+                            error.set(None);
+                        },
+                    }
+                    span {
+                        strong { class: "block", "Also delete project files" }
+                        small { class: "mt-1 block text-[11px] text-muted-foreground",
+                            if managed { "This cannot be undone." }
+                            else { "Also clears the project’s saved browser data." }
+                        }
+                    }
+                }
             }
             if delete_files() {
                 div { class: "space-y-1.5",
                     SlideToConfirm { disabled: busy(), tone: Tone::Destructive, label: "Slide to confirm delete", confirmed_label: "Deletion confirmed", on_confirmed: move |value| confirmed.set(value) }
-                    small { class: "block truncate px-1 text-[10px] text-muted-foreground", "Permanently deletes {workspace.root}" }
+                    small { class: "block truncate px-1 text-[10px] text-muted-foreground", title: workspace.root.clone(), "Permanently deletes {workspace.root}" }
                 }
             }
             if busy() {
@@ -581,21 +668,45 @@ fn DeleteDialog(
                 p { class: "rounded-md border border-destructive/35 bg-destructive/10 px-2.5 py-2 text-xs leading-relaxed text-destructive", role: "alert", "{message}" }
             }
             DialogActions {
-                Button { label: "Cancel", kind: ButtonKind::Ghost, disabled: busy(), onclick: move |_| dialog.set(ManagementDialog::None) }
-                Button { label: if busy() { "Removing…" } else if delete_files_failed() { "Remove entry only" } else if delete_files() { "Delete files and remove" } else { "Remove workspace" }, kind: ButtonKind::Danger, disabled: busy() || (delete_files() && !confirmed() && !delete_files_failed()), onclick: {
-                    let management = management.clone(); let workspace = workspace.clone();
-                    move |_| { busy.set(true); error.set(None); let management = management.clone(); let workspace = workspace.clone(); let remove_files = delete_files() && !delete_files_failed(); spawn(async move {
-                        match management.remove(&workspace, remove_files).await {
-                            Ok(()) => { on_notice.call(("Workspace removed.".into(), Tone::Success)); on_changed.call(()); dialog.set(ManagementDialog::None); }
-                            Err(_problem) if remove_files => {
-                                delete_files_failed.set(true);
-                                error.set(Some("The project folder could not be deleted. You can still remove the workspace entry.".into()));
-                                busy.set(false);
+                Button { label: "Cancel", kind: ButtonKind::Ghost, disabled: busy(), onclick: move |_| on_close.call(()) }
+                Button {
+                    label: if busy() { "Removing…" } else if delete_files_failed() { "Remove entry only" } else if remove_files { "Delete files and remove" } else { "Remove workspace" },
+                    kind: ButtonKind::Danger,
+                    disabled: busy() || (remove_files && !confirmed()) || (!remove_files && !can_remove),
+                    onclick: move |_| {
+                        busy.set(true);
+                        error.set(None);
+                        let management = management.clone();
+                        let catalog = catalog.clone();
+                        let workspace = workspace.clone();
+                        spawn(async move {
+                            let result = if let Some(management) = management {
+                                management.remove(&workspace, remove_files).await
+                            } else if let Some(catalog) = catalog {
+                                if remove_files {
+                                    catalog.delete_project_files(&workspace).await
+                                } else {
+                                    catalog.remove_from_recents(&workspace).await
+                                }
+                            } else {
+                                Err(AppError::unsupported("Project removal is unavailable.", syntaxis_app_contracts::ErrorSource::Workspace))
+                            };
+                            busy.set(false);
+                            match result {
+                                Ok(()) => {
+                                    on_close.call(());
+                                    on_notice.call(("Workspace removed.".into(), Tone::Success));
+                                    on_changed.call(());
+                                }
+                                Err(_) if managed && remove_files => {
+                                    delete_files_failed.set(true);
+                                    error.set(Some("The project folder could not be deleted. You can still remove the workspace entry.".into()));
+                                }
+                                Err(problem) => error.set(Some(problem.message)),
                             }
-                            Err(problem) => { error.set(Some(problem.message)); busy.set(false); }
-                        }
-                    }); }
-                } }
+                        });
+                    }
+                }
             }
         }
     } }
@@ -625,7 +736,7 @@ fn RuntimeCleanupDialog(
         DialogForm {
             CleanupChoice { checked: caches(), disabled: busy(), title: "Downloaded packages and build caches", description: "Clears temporary files created by Bun, npm, Cargo, Gradle, and other development tools. Your projects and installed tools stay available.", on_change: move |value| caches.set(value) }
             CleanupChoice { checked: mise(), disabled: busy(), title: "Tools installed with Mise", description: "Removes Node.js, Rust, and other tool versions managed by Mise. They can be reinstalled from your project setup files.", on_change: move |value| { mise.set(value); confirmed.set(false); } }
-            CleanupChoice { checked: tools(), disabled: busy(), title: "Other installed developer tools", description: "Removes Bun global packages, Deno commands, and Rustup toolchains. You'll need to reinstall them before using them again.", on_change: move |value| { tools.set(value); confirmed.set(false); } }
+            CleanupChoice { checked: tools(), disabled: busy(), title: "Other installed developer tools", description: "Removes Bun global packages and Rustup toolchains. You'll need to reinstall them before using them again.", on_change: move |value| { tools.set(value); confirmed.set(false); } }
             if destructive {
                 div { class: "space-y-1.5",
                     SlideToConfirm { disabled: busy(), tone: Tone::Destructive, label: "Slide to confirm removing tools", confirmed_label: "Tool removal confirmed", on_confirmed: move |value| confirmed.set(value) }
@@ -994,9 +1105,7 @@ fn infer_tools(entries: &[FileEntry], profile: &WorkspaceProfile) -> Vec<&'stati
     if has(&["Cargo.toml", "rust-toolchain", "rust-toolchain.toml"]) {
         tools.push("rust@stable");
     }
-    if has(&["deno.json", "deno.jsonc", "deno.lock"]) {
-        tools.push("deno@latest");
-    } else if has(&["bun.lock", "bun.lockb"]) {
+    if has(&["bun.lock", "bun.lockb"]) {
         tools.push("bun@latest");
     } else if has(&["package.json"]) {
         tools.push("node@lts");

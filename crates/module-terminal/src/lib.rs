@@ -16,4 +16,6 @@ pub use ports::{
 };
 pub use query::TerminalQuery;
 pub use renderer::{RendererAction, RendererActionResult, SourceLink, TerminalRendererEvent};
-pub use view::{ProjectInitializerTerminal, TerminalView};
+pub use view::{
+    EmbeddedCommandTerminal, ProjectInitializerTerminal, TerminalNetworkDialog, TerminalView,
+};

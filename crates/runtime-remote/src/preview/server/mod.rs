@@ -171,12 +171,6 @@ pub(super) async fn create_preview_lease(
             probe_target(&validated).await?;
             validated
         }
-        PreviewTarget::StaticDocument { .. } => {
-            return Err(request_error(
-                "Static document previews are available only in the browser runtime.",
-                400,
-            ));
-        }
     };
     let target_label = target_label(&upstream);
     let saved_target = match target {
@@ -184,7 +178,6 @@ pub(super) async fn create_preview_lease(
         PreviewTarget::Url { .. } => PreviewTarget::Url {
             url: upstream.as_str().to_owned(),
         },
-        PreviewTarget::StaticDocument { .. } => unreachable!("static targets were rejected"),
     };
 
     let parent_origin = request_origin(headers)?;

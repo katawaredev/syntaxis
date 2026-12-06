@@ -2093,6 +2093,7 @@ fn provider_account(provider: api::PiProviderAuth) -> AiProviderAccount {
                     api::PiAuthType::Oauth => AiProviderAuthKind::Oauth,
                 },
                 label: method.label,
+                unavailable_reason: None,
             })
             .collect(),
     }

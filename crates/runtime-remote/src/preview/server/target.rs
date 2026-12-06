@@ -42,12 +42,6 @@ pub(super) fn validate_target(target: &PreviewTarget) -> Result<Url, ServerFnErr
             }
             parsed
         }
-        PreviewTarget::StaticDocument { .. } => {
-            return Err(request_error(
-                "Static document previews are available only in the browser runtime.",
-                400,
-            ));
-        }
     };
     if target_is_loopback(&url)
         && std::env::var("PORT")

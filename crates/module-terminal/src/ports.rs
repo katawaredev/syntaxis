@@ -122,6 +122,7 @@ pub trait TerminalCommandRunnerPort: Send + Sync {
 /// Structurally advertised Terminal capabilities.
 #[derive(Clone, Default)]
 pub struct TerminalPorts {
+    direct_start: bool,
     transport: Option<PortHandle<dyn TerminalTransportPort>>,
     commands: Option<PortHandle<dyn TerminalCommandsPort>>,
     command_mutations: Option<PortHandle<dyn TerminalCommandMutationsPort>>,
@@ -132,6 +133,16 @@ pub struct TerminalPorts {
 }
 
 impl TerminalPorts {
+    #[must_use]
+    pub fn with_direct_start(mut self) -> Self {
+        self.direct_start = true;
+        self
+    }
+
+    pub(crate) fn direct_start(&self) -> bool {
+        self.direct_start
+    }
+
     #[must_use]
     pub fn with_transport(mut self, transport: PortHandle<dyn TerminalTransportPort>) -> Self {
         self.transport = Some(transport);

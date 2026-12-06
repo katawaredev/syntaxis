@@ -27,3 +27,8 @@ pub use ports::{
 };
 pub use session::{AiUiState, use_ai_ui_state};
 pub use view::{AiSettingsView, AiView};
+
+#[must_use]
+pub fn draft_storage_prefix(workspace_id: &str) -> String {
+    format!("syntaxis:ai-draft:{workspace_id}:")
+}

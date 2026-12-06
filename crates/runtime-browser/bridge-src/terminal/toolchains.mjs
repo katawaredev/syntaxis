@@ -1,4 +1,5 @@
 import { unzipSync } from "fflate";
+import manifest from "../../../../package.json" with { type: "json" };
 
 export const TOOLCHAINS = {
   git: { label: "Git", packages: ["git"], repositories: ["main"] },
@@ -23,7 +24,8 @@ const commandFallbacks = {
   python: ["python", "python3", "pip", "pip3"],
   pi: ["pi"],
 };
-const piPrefix = "/home/user/.local/share/syntaxis-pi";
+const piVersion = manifest.devDependencies["@earendil-works/pi-coding-agent"];
+export const piPrefix = `/home/user/.local/share/syntaxis-pi/versions/${piVersion}`;
 const terminalHelp = `Syntaxis Browser terminal
 Alpine Linux (ARM64)
 
@@ -35,13 +37,16 @@ Tools
   syntaxis-install --help   See bundled tools.
 
 Networking
-  For downloads and Git remotes, use the terminal's
-  Network settings to set a Wisp relay, then reload.
+  Downloads and Git remotes use the default Wisp relay when available.
+  To use a custom relay, open Network settings, save its URL, and reload.
   With a relay, try sudo apk add jq. Mise is available
   from Alpine's community repository.
 
 Files
   /workspace is shared with the editor.
+  Run npm install in /workspace to install dependencies for this Linux guest.
+  Guest node_modules persists separately from the device's node_modules.
+  If you create package.json in this terminal, run syntaxis-node-deps first.
   Use /home/user for symlinks and hard links.
   Files there live on the guest disk outside the editor.
   Installed tools persist. Reload ends running processes.
@@ -70,16 +75,22 @@ while [ "$#" -gt 0 ]; do
   # Unkernel looks here after package binaries and user-installed tools.
   path=/usr/lib/kw/bin/$name
   if [ -L "$path" ]; then
-    case $(readlink "$path") in
+    old_binary=$(readlink "$path")
+    case "$old_binary" in
       ../shim) ;;
       "$binary")
         if [ -x "$binary" ]; then continue; fi
+        ;;
+      /home/user/.local/share/syntaxis-pi/bin/pi|/home/user/.local/share/syntaxis-pi/versions/*/bin/pi)
+        [ "$profile" = pi ] || continue
         ;;
       *) continue ;;
     esac
   elif [ -e "$path" ]; then
     grep -qxF '# Syntaxis browser toolchain fallback' "$path" || continue
-    [ -x "$binary" ] || continue
+    if [ ! -x "$binary" ] && grep -qxF "exec $binary \"\$@\"" "$path"; then
+      continue
+    fi
   fi
   temp=$(mktemp "$path.XXXXXX")
   if [ -x "$binary" ]; then
@@ -169,10 +180,15 @@ async function installPi(vm, sdk, base, signal) {
   const options = { cwd: "/", signal, maxBuffer: 64 * 1024 };
   const installed = await vm.exec("test", ["-x", `${piPrefix}/bin/pi`], options);
   if (installed.exitCode === 0) return false;
-  await installToolchain(vm, sdk, base, "node", signal);
+  const [archive, node] = await Promise.allSettled([
+    downloadToolchain(base, "pi.tar.gz", "Pi", signal),
+    installToolchain(vm, sdk, base, "node", signal),
+  ]);
+  if (node.status === "rejected") throw node.reason;
+  if (archive.status === "rejected") throw archive.reason;
   await registerToolchainFallbacks(vm, "node");
   const fs = new sdk.MemoryFs();
-  fs.writeFile("/pi.tar.gz", await downloadToolchain(base, "pi.tar.gz", "Pi", signal));
+  fs.writeFile("/pi.tar.gz", archive.value);
   const mount = await vm.mount("/mnt/syntaxis-pi", fs, { readOnly: true });
   try {
     const setup = String.raw`
@@ -197,6 +213,46 @@ mv -T "$stage" "$1"
   }
 }
 
+// Each workspace already owns a persistent Linux disk. Keep package-manager
+// links, modes and native modules there while exposing them at Node's usual path.
+export function workspaceDependencies(vm, root) {
+  let mounted = false;
+  let pending;
+  return async (checkMount = false) => {
+    if (mounted && !checkMount) return true;
+    pending ??= (async () => {
+      try {
+        await root.getFileHandle("package.json");
+      } catch (error) {
+        if (error.name === "NotFoundError" || error.name === "TypeMismatchError") return false;
+        throw error;
+      }
+      const result = await vm.exec(
+        "sh",
+        [
+          "-c",
+          String.raw`
+set -eu
+if ! mountpoint -q /workspace/node_modules; then
+  mkdir -p /workspace/node_modules "$HOME/.local/share/syntaxis/node_modules"
+  sudo -n mount --bind "$HOME/.local/share/syntaxis/node_modules" /workspace/node_modules
+fi
+`,
+        ],
+        { cwd: "/workspace", signal: AbortSignal.timeout(20_000) },
+      );
+      if (result.exitCode !== 0) {
+        throw new Error(result.stderr.trim() || "Could not mount Linux node_modules.");
+      }
+      mounted = true;
+      return true;
+    })().finally(() => {
+      pending = undefined;
+    });
+    return pending;
+  };
+}
+
 export async function prepareToolchains(vm, sdk, base) {
   await installToolchain(vm, sdk, base, "git", AbortSignal.timeout(90_000));
 
@@ -214,7 +270,7 @@ PROFILE`,
     { cwd: "/", user: "root", signal: AbortSignal.timeout(20_000) },
   );
   if (profile.exitCode !== 0) {
-    throw new Error(`Could not set up browser terminal help. ${profile.stderr.trim()}`);
+    throw new Error(`Could not set up browser terminal tools. ${profile.stderr.trim()}`);
   }
 
   let installing = Promise.resolve();

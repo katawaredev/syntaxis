@@ -11,9 +11,9 @@ use syntaxis_app_contracts::{
     AppError, AppErrorCode, ChangeOrigin, ErrorSource, RetryAdvice, WorkspaceEventBus,
 };
 use syntaxis_git::{
-    BranchInfo, BranchRequest, BranchStatus, ChangeKind, CommitDetail, CommitInfo, CommitOutcome,
-    CommitRequest, CommitResult, DiffKind, FileChange, PushOutcome, RebaseOutcome, RemoteInfo,
-    RemoteRequest, RemoteResult, RepositorySnapshot, RepositoryState, RepositoryStatus,
+    BranchInfo, BranchRequest, BranchStatus, ChangeKind, CloneRequest, CommitDetail, CommitInfo,
+    CommitOutcome, CommitRequest, CommitResult, DiffKind, FileChange, PushOutcome, RebaseOutcome,
+    RemoteInfo, RemoteRequest, RemoteResult, RepositorySnapshot, RepositoryState, RepositoryStatus,
     UnifiedDiff,
 };
 use syntaxis_module_git::{
@@ -21,8 +21,51 @@ use syntaxis_module_git::{
     GitConnectionSettings, GitHistoryPort, GitNetworkPort, GitRepositoryPort,
 };
 use syntaxis_workspace::{RelativePath, WorkspaceRecord};
+use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
+use wasm_bindgen_futures::future_to_promise;
+use web_sys::{FileSystemDirectoryHandle, FileSystemHandle};
 
 use crate::bridge::{BrowserBridge, ensure_bridge};
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(catch, js_namespace = SyntaxisBrowserGit, js_name = startLocalClone)]
+    fn start_clone_at(
+        request: &JsValue,
+        parent: &FileSystemDirectoryHandle,
+        register: &js_sys::Function,
+    ) -> Result<String, JsValue>;
+}
+
+pub(crate) async fn start_local_clone(
+    request: &CloneRequest,
+    parent: &FileSystemDirectoryHandle,
+) -> Result<String, AppError> {
+    ensure_bridge(BrowserBridge::Git)
+        .await
+        .map_err(bridge_unavailable)?;
+    let request =
+        serde_json::to_string(request).map_err(|error| bridge_error(error.to_string()))?;
+    let request = js_sys::JSON::parse(&request).map_err(local_clone_error)?;
+    let parent_name = parent.unchecked_ref::<FileSystemHandle>().name();
+    let register = Closure::once_into_js(move |directory: FileSystemDirectoryHandle| {
+        future_to_promise(async move {
+            let project = syntaxis_workspace_browser::register_local_child(&parent_name, directory)
+                .await
+                .map_err(|error| js_sys::Error::new(&error.message))?;
+            Ok(JsValue::from_str(&project.slug))
+        })
+    });
+    start_clone_at(&request, parent, register.unchecked_ref()).map_err(local_clone_error)
+}
+
+fn local_clone_error(error: JsValue) -> AppError {
+    let message: String = error.dyn_ref::<js_sys::Error>().map_or_else(
+        || "Could not start the local clone.".into(),
+        |error| error.message().into(),
+    );
+    bridge_error(message)
+}
 
 #[derive(Clone)]
 pub struct BrowserGitAdapter {

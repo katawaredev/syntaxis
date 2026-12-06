@@ -9,6 +9,8 @@
     reason = "Route handlers capture runtime-specific ports and reactive refresh signals"
 )]
 
+use std::rc::Rc;
+
 use dioxus::prelude::*;
 use dioxus::router::Navigator;
 use futures_util::{
@@ -16,26 +18,25 @@ use futures_util::{
     future::{Either, select},
     pin_mut,
 };
-use syntaxis_app_contracts::{AppError, ChangeOrigin, NavigationIntent};
+use syntaxis_app_contracts::{AppError, AppErrorCode, ChangeOrigin, NavigationIntent};
 use syntaxis_git::{CloneMode, ClonePhase, CloneProgress, CloneRequest, WorktreeInfo};
 use syntaxis_module_files::{FilesPorts, FilesQuery};
 use syntaxis_module_terminal::TerminalQuery;
 use syntaxis_ui::prelude::{
-    AppIcon, Button, ButtonKind, DialogActions, DialogForm, Field, Icon, Modal, ProjectIcon,
-    Select, SkipLink, StatusBadge, TemplateIcon, TextInput, Toast, Tone, WorkspaceSourceAction,
-    WorkspaceSourceFileAction,
+    AppIcon, Button, ButtonKind, DialogActions, DialogForm, Field, Icon, IconButton,
+    InteractivePopover, Modal, Select, SkipLink, TemplateIcon, TextInput, Toast, Tone,
+    WorkspaceSourceAction,
 };
 use syntaxis_workspace::{
-    ExecutionLocation, RuntimeCapability, RuntimeState, WorkspaceAvailability, WorkspaceRecord,
-    WorkspaceSection,
+    ExecutionLocation, RuntimeCapability, RuntimeState, WorkspaceRecord, WorkspaceSection,
 };
 
 use crate::notifications::{NotificationMenu, use_notification_center};
 use crate::{
-    AiQuery, AiSettingsSection, AppServices, AuthAction, WorkspaceCloneEvent, WorkspaceShellFrame,
+    AiQuery, AiSettingsSection, AppServices, AuthAction, ProjectStarter, WorkspaceCloneEvent,
+    WorkspaceLocalParent, WorkspaceProjectForm, WorkspaceShellFrame,
     project_templates::{
-        CATEGORIES, ProjectTemplate, TEMPLATES, category_has_matches, definition,
-        matches as template_matches,
+        CATEGORIES, ProjectTemplate, TEMPLATES, definition, matches as template_matches,
     },
     use_active_workspace,
 };
@@ -176,8 +177,7 @@ fn HomeContent(
         }
     });
     let mut notice = use_signal(|| None::<(String, Tone)>);
-    let mut busy = use_signal(|| false);
-    let mut transfer_busy = use_signal(|| false);
+    let mut pending_archive = use_signal(|| None::<dioxus::html::FileData>);
     let mut dialog = use_signal(move || {
         if create_project {
             HomeDialog::Project
@@ -185,6 +185,11 @@ fn HomeContent(
             HomeDialog::Git
         } else {
             HomeDialog::None
+        }
+    });
+    use_effect(move || {
+        if dialog() != HomeDialog::Project {
+            pending_archive.set(None);
         }
     });
     use_effect(move || {
@@ -198,12 +203,12 @@ fn HomeContent(
             });
         }
     });
-    let navigator = use_navigator();
-    let local_folders = files.as_ref().and_then(FilesPorts::local_folders).cloned();
-    let transfer = files.as_ref().and_then(FilesPorts::transfer).cloned();
-    let can_pick_folder = local_folders
-        .as_ref()
-        .is_some_and(|port| port.picker_supported());
+    let can_browse_runtime = services.workspace_folders().is_some();
+    let can_open_workspace = can_browse_runtime
+        || files.as_ref().and_then(FilesPorts::local_folders).is_some()
+        || services
+            .workspace_projects()
+            .is_some_and(|port| port.archive_import_limit().is_some());
     rsx! {
         document::Title { "Home · Syntaxis" }
         main { class: "app-viewport relative w-full overflow-x-hidden overflow-y-auto overscroll-contain bg-background",
@@ -218,14 +223,19 @@ fn HomeContent(
                     div { class: "flex items-center gap-1",
                         if services.notifications().is_some() { NotificationMenu {} }
                         if android().flatten().is_none() { if let Some(action) = auth_action { AuthActionButton { action } } }
+                        ConnectionSettingsControl {}
                     }
                 }
-                if services.workspace_folders().is_some() {
-                    div { class: "mb-10.5 grid grid-cols-3 gap-3 max-md:mb-8 max-md:grid-cols-1",
+                if can_open_workspace {
+                    div { id: "home-workspace-actions", class: "mb-10.5 grid grid-cols-3 gap-3 max-md:mb-8 max-md:grid-cols-1",
                         WorkspaceSourceAction {
                             icon: AppIcon::Folder,
-                            title: runtime_presentation.folder_action_title.clone(),
-                            description: runtime_presentation.folder_action_description.clone(),
+                            title: "Open Workspace",
+                            description: if can_browse_runtime {
+                                runtime_presentation.folder_action_description.clone()
+                            } else {
+                                "Browse saved projects".into()
+                            },
                             onclick: move |_| dialog.set(HomeDialog::Folder),
                         }
                         WorkspaceSourceAction {
@@ -237,109 +247,14 @@ fn HomeContent(
                         }
                         WorkspaceSourceAction {
                             icon: AppIcon::FolderPlus,
-                            title: "New project",
-                            description: "Scaffold in a live terminal",
+                            title: "New Project",
+                            description: "Scaffold a new project",
                             disabled: services.workspace_projects().is_none(),
-                            onclick: move |_| dialog.set(HomeDialog::Project),
-                        }
-                    }
-                } else if local_folders.is_some() {
-                    div { class: "mb-10 grid grid-cols-3 gap-3 max-md:grid-cols-1",
-                        if services.workspace_clone().is_some() {
-                            WorkspaceSourceAction {
-                                icon: AppIcon::FolderGit2,
-                                title: "Open Git URL",
-                                description: "Clone a Git repository",
-                                disabled: busy() || transfer_busy(),
-                                onclick: move |_| dialog.set(HomeDialog::Git),
-                            }
-                        }
-                        WorkspaceSourceAction {
-                            icon: AppIcon::Folder,
-                            title: "Open folder",
-                            description: if can_pick_folder { "Use a folder from this device" } else { "Unavailable in this browser" },
-                            disabled: !can_pick_folder || busy(),
-                            onclick: {
-                                let local_folders = local_folders.clone();
-                                let navigator = navigator;
-                                move |_| {
-                                    let Some(local_folders) = local_folders.clone() else { return; };
-                                    busy.set(true);
-                                    let navigator = navigator;
-                                    spawn(async move {
-                                        match local_folders.select().await {
-                                            Ok(workspace) => { navigator.push(Route::Files { slug: workspace.slug, query: FilesQuery::default() }); }
-                                            Err(error) => notice.set(Some((error.message, Tone::Destructive))),
-                                        }
-                                        busy.set(false);
-                                    });
-                                }
+                            onclick: move |_| {
+                                pending_archive.set(None);
+                                dialog.set(HomeDialog::Project);
                             },
                         }
-                        WorkspaceSourceAction {
-                            icon: AppIcon::FolderPlus,
-                            title: "Browser workspace",
-                            description: "Use private browser storage",
-                            disabled: busy(),
-                            onclick: {
-                                let local_folders = local_folders.clone();
-                                let navigator = navigator;
-                                move |_| if let Some(port) = local_folders.as_ref() {
-                                    let workspace = port.use_private_storage();
-                                    navigator.push(Route::Files { slug: workspace.slug, query: FilesQuery::default() });
-                                }
-                            },
-                        }
-                        WorkspaceSourceFileAction {
-                            icon: AppIcon::Upload,
-                            title: "Open ZIP archive",
-                            description: "Import a bounded workspace archive",
-                            accept: ".zip,application/zip",
-                            disabled: busy() || transfer_busy() || transfer.is_none(),
-                            on_select: {
-                                let transfer = transfer.clone();
-                                let local_folders = local_folders.clone();
-                                let navigator = navigator;
-                                move |selected: Vec<dioxus::html::FileData>| {
-                                    let (Some(file), Some(transfer), Some(folders)) = (selected.into_iter().next(), transfer.clone(), local_folders.clone()) else { return; };
-                                    transfer_busy.set(true);
-                                    let navigator = navigator;
-                                    spawn(async move {
-                                        let workspace = folders.use_private_storage();
-                                        let result = match file.read_bytes().await {
-                                            Ok(bytes) => transfer.import_archive(&workspace, bytes.to_vec()).await,
-                                            Err(_) => Err(syntaxis_app_contracts::AppError::new(
-                                                syntaxis_app_contracts::AppErrorCode::InvalidInput,
-                                                "Could not read the selected ZIP file.",
-                                                syntaxis_app_contracts::RetryAdvice::Never,
-                                                syntaxis_app_contracts::ErrorSource::Files,
-                                            )),
-                                        };
-                                        match result {
-                                            Ok(summary) => {
-                                                notice.set(Some((format!("Imported {} entries.", summary.entries), Tone::Success)));
-                                                navigator.push(Route::Files { slug: workspace.slug, query: FilesQuery::default() });
-                                            }
-                                            Err(error) => notice.set(Some((error.message, Tone::Destructive))),
-                                        }
-                                        transfer_busy.set(false);
-                                    });
-                                }
-                            },
-                        }
-                    }
-                }
-                if transfer_busy() {
-                    div { class: "mb-6 flex items-center justify-between rounded-xl border border-border bg-card px-4 py-3",
-                        p { class: "text-xs text-muted-foreground", "Importing workspace archive…" }
-                        Button { label: "Cancel import", kind: ButtonKind::Ghost, onclick: {
-                            let transfer = transfer.clone();
-                            move |_| {
-                                if let Some(transfer) = transfer.as_ref() {
-                                    let _ = transfer.cancel();
-                                }
-                            }
-                        } }
                     }
                 }
                 if let Some(state) = android().flatten().filter(|state| !state.current_remote) {
@@ -373,23 +288,11 @@ fn HomeContent(
                                 Some(Ok(items)) if items.is_empty() => rsx! { p { class: "rounded-xl border border-border bg-card p-4 text-sm text-muted-foreground", "No recent workspaces." } },
                                 Some(Ok(items)) => rsx! {
                                     for workspace in items {
-                                        {
-                                            let available = workspace.availability == WorkspaceAvailability::Available;
-                                            rsx! { Link {
-                                                class: if available { "flex min-h-20 items-center gap-3 rounded-xl border border-border bg-card px-4 py-3 hover:bg-accent" } else { "flex min-h-20 items-center gap-3 rounded-xl border border-border bg-card px-4 py-3 opacity-65" },
-                                                to: Route::for_workspace_section(workspace.slug.clone(), workspace.last_section),
-                                                onclick: move |event: MouseEvent| if !available { event.prevent_default(); },
-                                                ProjectIcon { name: workspace.name.clone(), icon: workspace.icon.clone() }
-                                                div { class: "min-w-0 flex-1",
-                                                    strong { class: "block truncate text-sm", "{workspace.name}" }
-                                                    small { class: "block truncate font-mono text-[11px] text-muted-foreground", "{workspace.root}" }
-                                                }
-                                                if workspace.availability == WorkspaceAvailability::Missing {
-                                                    StatusBadge { label: "Missing", tone: Tone::Destructive }
-                                                } else if workspace.availability == WorkspaceAvailability::Checking {
-                                                    StatusBadge { label: "Checking", tone: Tone::Neutral }
-                                                }
-                                            } }
+                                        crate::home_management::RecentWorkspaceRow {
+                                            key: "{workspace.id.0}",
+                                            workspace,
+                                            on_changed: move |()| workspaces.restart(),
+                                            on_notice: move |message| notice.set(Some(message)),
                                         }
                                     }
                                 },
@@ -401,11 +304,23 @@ fn HomeContent(
             }
         }
         match dialog() {
-            HomeDialog::Folder => rsx! { WorkspaceFolderDialog { dialog, title: runtime_presentation.folder_action_title.clone(), description: runtime_presentation.folder_dialog_description.clone() } },
+            HomeDialog::Folder if can_browse_runtime => rsx! {
+                WorkspaceFolderDialog { dialog, description: runtime_presentation.folder_dialog_description.clone() }
+            },
+            HomeDialog::Folder => rsx! {
+                SavedWorkspaceDialog {
+                    dialog,
+                    on_archive: move |file| {
+                        pending_archive.set(Some(file));
+                        dialog.set(HomeDialog::Project);
+                    },
+                }
+            },
             HomeDialog::Git => rsx! { WorkspaceCloneDialog { dialog } },
             HomeDialog::Project => rsx! { WorkspaceProjectDialog {
                 dialog,
                 managed_toolchains,
+                initial_archive: pending_archive(),
                 on_changed: move |()| workspaces.restart(),
                 on_notice: move |message| notice.set(Some((message, Tone::Neutral))),
             } },
@@ -416,11 +331,134 @@ fn HomeContent(
 }
 
 #[component]
-fn WorkspaceFolderDialog(
+fn SavedWorkspaceDialog(
     mut dialog: Signal<HomeDialog>,
-    title: String,
-    description: String,
+    on_archive: EventHandler<dioxus::html::FileData>,
 ) -> Element {
+    let services = use_context::<AppServices>();
+    let catalog = services.workspace_catalog().cloned();
+    let folder_picker = services
+        .files()
+        .and_then(FilesPorts::local_folders)
+        .filter(|port| port.picker_supported())
+        .cloned();
+    let archive_limit = services
+        .workspace_projects()
+        .and_then(|port| port.archive_import_limit());
+    let has_folder_and_archive = folder_picker.is_some() && archive_limit.is_some();
+    let saved = use_resource(move || {
+        let catalog = catalog.clone();
+        async move {
+            if let Some(catalog) = catalog {
+                catalog.list_removed_from_recents().await
+            } else {
+                Ok(Vec::new())
+            }
+        }
+    });
+    let navigator = use_navigator();
+    let mut selected = use_signal(|| None::<Route>);
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    rsx! {
+        Modal {
+            title: "Open Workspace",
+            on_close: move |()| if !busy() { dialog.set(HomeDialog::None) },
+            DialogForm {
+                div { class: "flex flex-wrap items-center justify-between gap-2",
+                    h3 { id: "saved-workspaces-title", class: "text-sm font-medium", "Saved projects" }
+                    if let Some(picker) = folder_picker {
+                        Button {
+                            label: if busy() { "Opening…" } else { "Open folder…" },
+                            kind: ButtonKind::Secondary,
+                            size: syntaxis_ui::ControlSize::Small,
+                            disabled: busy(),
+                            onclick: move |_| {
+                                busy.set(true);
+                                error.set(None);
+                                let picker = picker.clone();
+                                spawn(async move {
+                                    match picker.select().await {
+                                        Ok(workspace) => {
+                                            navigator.push(Route::Files { slug: workspace.slug, query: FilesQuery::default() });
+                                        }
+                                        Err(problem) if problem.code == AppErrorCode::Cancelled => {}
+                                        Err(problem) => error.set(Some(problem.message)),
+                                    }
+                                    busy.set(false);
+                                });
+                            },
+                        }
+                    }
+                    if let Some(limit) = archive_limit {
+                        ZipArchivePicker {
+                            input_id: "open-workspace-choose-archive",
+                            disabled: busy(),
+                            on_select: move |file| {
+                                if let Some(problem) = archive_size_error(&file, limit) {
+                                    error.set(Some(problem));
+                                } else {
+                                    on_archive.call(file);
+                                }
+                            },
+                        }
+                    }
+                }
+                if has_folder_and_archive {
+                    p { class: "text-xs text-muted-foreground",
+                        "If the browser blocks a folder, choose a project subfolder or import a ZIP."
+                    }
+                }
+                fieldset { class: "max-h-56 min-w-0 overflow-y-auto rounded-md border border-border bg-background p-1.5", "aria-labelledby": "saved-workspaces-title", disabled: busy(),
+                    match saved() {
+                        None => rsx! { p { class: "px-2 py-2 text-xs text-muted-foreground", role: "status", "Loading saved projects…" } },
+                        Some(Err(problem)) => rsx! { p { class: "px-2 py-2 text-xs text-destructive", role: "alert", "{problem.message}" } },
+                        Some(Ok(items)) if items.is_empty() => rsx! { p { class: "px-2 py-2 text-xs text-muted-foreground", "Projects removed from Recent appear here." } },
+                        Some(Ok(items)) => rsx! {
+                            for item in items {
+                                {
+                                    let target = Route::for_workspace_section(item.slug.clone(), item.last_section);
+                                    rsx! {
+                                        button {
+                                            key: "{item.slug}",
+                                            r#type: "button",
+                                            name: "saved-workspace",
+                                            value: item.slug,
+                                            "aria-pressed": selected().as_ref() == Some(&target),
+                                            class: "flex w-full items-center gap-2 rounded-sm bg-transparent px-2 py-1.5 text-left text-xs hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-pressed:bg-accent aria-pressed:text-accent-foreground",
+                                            onclick: move |_| selected.set(Some(target.clone())),
+                                            Icon { icon: AppIcon::Folder, size: 14 }
+                                            span { class: "truncate", "{item.name}" }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                    }
+                }
+                if let Some(problem) = error() {
+                    p { class: "text-xs text-destructive", role: "alert", "{problem}" }
+                }
+                DialogActions {
+                    Button { label: "Cancel", kind: ButtonKind::Ghost, disabled: busy(), onclick: move |_| dialog.set(HomeDialog::None) }
+                    Button {
+                        label: "Open workspace",
+                        kind: ButtonKind::Primary,
+                        disabled: busy() || selected().is_none(),
+                        onclick: move |_| {
+                            if let Some(target) = selected() {
+                                navigator.push(target);
+                            }
+                        },
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn WorkspaceFolderDialog(mut dialog: Signal<HomeDialog>, description: String) -> Element {
     let services = use_context::<AppServices>();
     let Some(port) = services.workspace_folders().cloned() else {
         return rsx! {};
@@ -458,7 +496,7 @@ fn WorkspaceFolderDialog(
     let navigator = use_navigator();
     rsx! {
         Modal {
-            title,
+            title: "Open Workspace",
             description,
             on_close: move |()| if !busy() { dialog.set(HomeDialog::None) },
             DialogForm {
@@ -555,8 +593,12 @@ fn WorkspaceCloneDialog(mut dialog: Signal<HomeDialog>) -> Element {
     use_context_provider(|| services.git().cloned().unwrap_or_default());
     let supports_blobless = port.supports_blobless();
     let destination_description = port.destination_description();
+    let form = port.destination_form();
+    let named = matches!(form, WorkspaceProjectForm::Named { .. });
+    let local_parent = use_signal(|| None::<Rc<dyn WorkspaceLocalParent>>);
+    let choosing_parent = use_signal(|| false);
     let mut url = use_signal(String::new);
-    let mut destination = use_signal(|| "/".to_owned());
+    let mut destination = use_signal(move || if named { String::new() } else { "/".to_owned() });
     let mut clone_mode = use_signal(CloneMode::default);
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
@@ -568,10 +610,15 @@ fn WorkspaceCloneDialog(mut dialog: Signal<HomeDialog>) -> Element {
             let port = port.clone();
             async move {
                 while let Some(command) = commands.next().await {
-                    let WorkspaceCloneCommand::Start(request) = command else {
+                    let WorkspaceCloneCommand::Start(request, local_parent) = command else {
                         continue;
                     };
-                    let mut stream = match port.start(request).await {
+                    let started = if let Some(parent) = local_parent {
+                        parent.clone_repository(request).await
+                    } else {
+                        port.start(request).await
+                    };
+                    let mut stream = match started {
                         Ok(stream) => stream,
                         Err(problem) => {
                             error.set(Some(problem.message));
@@ -589,7 +636,7 @@ fn WorkspaceCloneDialog(mut dialog: Signal<HomeDialog>) -> Element {
                                 Either::Left((Some(WorkspaceCloneCommand::Cancel), _)) => {
                                     WorkspaceClonePoll::Cancel
                                 }
-                                Either::Left((Some(WorkspaceCloneCommand::Start(_)), _)) => {
+                                Either::Left((Some(WorkspaceCloneCommand::Start(..)), _)) => {
                                     WorkspaceClonePoll::IgnoreStart
                                 }
                                 Either::Left((None, _)) => WorkspaceClonePoll::CommandsClosed,
@@ -645,7 +692,7 @@ fn WorkspaceCloneDialog(mut dialog: Signal<HomeDialog>) -> Element {
         },
     );
     rsx! {
-        Modal { title: "Open Git URL", description: destination_description, on_close: move |()| if !busy() { dialog.set(HomeDialog::None) },
+        Modal { title: "Open Git URL", description: destination_description, on_close: move |()| if !busy() && !choosing_parent() { dialog.set(HomeDialog::None) },
             DialogForm {
                 crate::android::AndroidDestination { path: "/clone-project", disabled: busy() }
                 syntaxis_module_git::GitConnectionForm {}
@@ -664,15 +711,25 @@ fn WorkspaceCloneDialog(mut dialog: Signal<HomeDialog>) -> Element {
                             if was_pasted && matches!(destination().trim(), "" | "/")
                                 && let Some(name) = repository_name_from_url(&value)
                             {
-                                destination.set(format!("/{name}"));
+                                destination.set(if named { name } else { format!("/{name}") });
                             }
                             url.set(value);
                             error.set(None);
                         },
                     }
                 }
-                Field { control_id: "git-destination", label: "Destination folder", error: error().filter(|message| message == INVALID_CLONE_DESTINATION),
-                    TextInput { value: destination(), placeholder: "/project", disabled: busy(), oninput: move |event: FormEvent| { destination.set(event.value()); error.set(None); } }
+                Field { control_id: "git-destination", label: if named { "Repository folder name" } else { "Destination folder" }, error: error().filter(|message| message == INVALID_CLONE_DESTINATION),
+                    TextInput { value: destination(), placeholder: if named { "project" } else { "/project" }, disabled: busy(), oninput: move |event: FormEvent| { destination.set(event.value()); error.set(None); } }
+                }
+                if let WorkspaceProjectForm::Named { local_parent_picker } = form {
+                    WorkspaceProjectDestination {
+                        id: "git-clone",
+                        local_parent_picker,
+                        local_parent,
+                        choosing_parent,
+                        disabled: busy(),
+                        on_change: move |()| error.set(None),
+                    }
                 }
                 Field { control_id: "git-clone-mode", label: "Clone mode",
                     Select {
@@ -703,8 +760,8 @@ fn WorkspaceCloneDialog(mut dialog: Signal<HomeDialog>) -> Element {
                     p { class: "rounded-md bg-destructive/10 px-3 py-2 text-[11px] text-destructive", "{message}" }
                 }
                 DialogActions {
-                    Button { label: if busy() { "Cancel clone" } else { "Cancel" }, kind: ButtonKind::Ghost, onclick: move |_| if busy() { clone_client.send(WorkspaceCloneCommand::Cancel); } else { dialog.set(HomeDialog::None); } }
-                    Button { label: if busy() { "Cloning…" } else if error().is_some() { "Try again" } else { "Clone repository" }, kind: ButtonKind::Primary, disabled: busy() || url().trim().is_empty() || parse_clone_destination(&destination()).is_none(), onclick: move |_| {
+                    Button { label: if busy() { "Cancel clone" } else { "Cancel" }, kind: ButtonKind::Ghost, disabled: choosing_parent(), onclick: move |_| if busy() { clone_client.send(WorkspaceCloneCommand::Cancel); } else { dialog.set(HomeDialog::None); } }
+                    Button { label: if busy() { "Cloning…" } else if error().is_some() { "Try again" } else { "Clone repository" }, kind: ButtonKind::Primary, disabled: busy() || choosing_parent() || url().trim().is_empty() || parse_clone_destination(&destination()).is_none(), onclick: move |_| {
                         let url_value = url().trim().to_owned();
                         if !looks_like_git_url(&url_value) {
                             error.set(Some(INVALID_GIT_URL.into()));
@@ -714,6 +771,10 @@ fn WorkspaceCloneDialog(mut dialog: Signal<HomeDialog>) -> Element {
                             error.set(Some(INVALID_CLONE_DESTINATION.into()));
                             return;
                         };
+                        if named && destination_value.parent != "/" {
+                            error.set(Some("Enter a single repository folder name.".into()));
+                            return;
+                        }
                         error.set(None);
                         busy.set(true);
                         progress.set(Some(CloneProgress { phase: ClonePhase::Preparing, percent: None }));
@@ -722,7 +783,7 @@ fn WorkspaceCloneDialog(mut dialog: Signal<HomeDialog>) -> Element {
                             destination_parent: destination_value.parent,
                             directory_name: Some(destination_value.directory_name),
                             mode: clone_mode(),
-                        }));
+                        }, local_parent()));
                     } }
                 }
             }
@@ -735,7 +796,7 @@ const INVALID_CLONE_DESTINATION: &str =
     "Enter a destination folder with no more than one leading slash.";
 
 enum WorkspaceCloneCommand {
-    Start(CloneRequest),
+    Start(CloneRequest, Option<Rc<dyn WorkspaceLocalParent>>),
     Cancel,
 }
 
@@ -819,9 +880,146 @@ fn parse_clone_destination(value: &str) -> Option<CloneDestination> {
 }
 
 #[component]
+fn ZipArchivePicker(
+    input_id: &'static str,
+    #[props(default)] disabled: bool,
+    on_select: EventHandler<dioxus::html::FileData>,
+) -> Element {
+    let mut reset = use_signal(|| false);
+    rsx! {
+        label {
+            class: "relative inline-flex min-h-9 shrink-0 items-center rounded-md border border-border bg-secondary px-3 text-sm font-semibold text-secondary-foreground hover:bg-accent focus-within:ring-2 focus-within:ring-ring has-disabled:opacity-50",
+            r#for: input_id,
+            input {
+                key: "{reset()}",
+                id: input_id,
+                name: "workspace-archive",
+                r#type: "file",
+                accept: ".zip,application/zip",
+                class: "absolute inset-0 size-full cursor-pointer opacity-0",
+                disabled,
+                onchange: move |event: FormEvent| {
+                    if let Some(file) = event.files().into_iter().next() {
+                        reset.toggle();
+                        on_select.call(file);
+                    }
+                },
+            }
+            "Choose ZIP archive"
+        }
+    }
+}
+
+#[component]
+fn WorkspaceProjectDestination(
+    id: &'static str,
+    local_parent_picker: Result<(), &'static str>,
+    mut local_parent: Signal<Option<Rc<dyn WorkspaceLocalParent>>>,
+    mut choosing_parent: Signal<bool>,
+    disabled: bool,
+    on_change: EventHandler<()>,
+    #[props(default)] archive: Option<dioxus::html::FileData>,
+    #[props(default)] on_archive_change: Option<EventHandler<Option<dioxus::html::FileData>>>,
+) -> Element {
+    let services = use_context::<AppServices>();
+    let port = services.workspace_projects().cloned();
+    let picker = local_parent_picker.and_then(|()| port.ok_or("Device folders are unavailable."));
+    let mut error = use_signal(|| None::<String>);
+    let value_id = format!("{id}-destination-name");
+    let button_id = format!("{id}-choose-folder");
+    let help_id = format!("{id}-destination-help");
+    let archive_picker = on_archive_change.filter(|_| picker.is_err());
+    let unavailable = picker
+        .as_ref()
+        .err()
+        .copied()
+        .filter(|_| archive_picker.is_none());
+    let described_by = unavailable.map(|_| help_id.clone());
+    let picked = local_parent();
+    let label = picked
+        .as_ref()
+        .map_or("Browser storage", |parent| parent.name());
+    rsx! {
+        fieldset { class: "grid min-w-0 gap-2", disabled,
+            "aria-describedby": described_by,
+            legend { class: "mb-2 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase", "Save to" }
+            div { class: "flex min-w-0 items-center gap-2",
+                div { class: "flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-md border border-input bg-background/95 px-2.5 text-sm",
+                    span { class: "shrink-0 text-muted-foreground",
+                        Icon { icon: AppIcon::Folder, size: 16 }
+                    }
+                    output { id: value_id, class: "min-w-0 flex-1 truncate", title: label, "{label}" }
+                    if picked.is_some() {
+                        IconButton {
+                            label: "Use browser storage",
+                            icon: AppIcon::Close,
+                            size: syntaxis_ui::ControlSize::Small,
+                            disabled: choosing_parent(),
+                            onclick: move |_| {
+                                local_parent.set(None);
+                                error.set(None);
+                                on_change.call(());
+                            },
+                        }
+                    }
+                }
+                if let Some(on_archive_change) = archive_picker {
+                    ZipArchivePicker {
+                        input_id: "new-project-choose-archive",
+                        disabled,
+                        on_select: move |file| on_archive_change.call(Some(file)),
+                    }
+                } else {
+                    button {
+                        id: button_id,
+                        r#type: "button",
+                        class: "touch-target min-h-9 shrink-0 rounded-md border border-border bg-secondary px-3 text-sm font-semibold text-secondary-foreground outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50",
+                        disabled: choosing_parent() || picker.is_err(),
+                        onclick: move |_| {
+                            let Ok(port) = picker.clone() else { return; };
+                            choosing_parent.set(true);
+                            error.set(None);
+                            spawn(async move {
+                                match port.choose_parent().await {
+                                    Ok(Some(parent)) => {
+                                        local_parent.set(Some(parent));
+                                        on_change.call(());
+                                    }
+                                    Ok(None) => {}
+                                    Err(problem) => error.set(Some(problem.message)),
+                                }
+                                choosing_parent.set(false);
+                            });
+                        },
+                        if choosing_parent() { "Choosing…" } else { "Choose folder" }
+                    }
+                }
+            }
+            if let (Some(file), Some(on_archive_change)) = (archive, archive_picker) {
+                div { class: "flex min-w-0 items-center gap-2 text-xs text-muted-foreground",
+                    output { class: "truncate", "{file.name()}" }
+                    IconButton {
+                        label: "Remove archive",
+                        icon: AppIcon::Close,
+                        size: syntaxis_ui::ControlSize::Small,
+                        onclick: move |_| on_archive_change.call(None),
+                    }
+                }
+            }
+            if let Some(reason) = unavailable {
+                p { id: help_id, class: "text-xs text-muted-foreground", "{reason}" }
+            } else if let Some(message) = error() {
+                p { class: "text-xs text-destructive", role: "alert", "{message}" }
+            }
+        }
+    }
+}
+
+#[component]
 fn WorkspaceProjectDialog(
     mut dialog: Signal<HomeDialog>,
     managed_toolchains: bool,
+    #[props(default)] initial_archive: Option<dioxus::html::FileData>,
     on_changed: EventHandler<()>,
     on_notice: EventHandler<String>,
 ) -> Element {
@@ -830,22 +1028,97 @@ fn WorkspaceProjectDialog(
         return rsx! {};
     };
     let management = services.workspace_management().cloned();
-    let mut path = use_signal(String::new);
+    let form = port.form();
+    let named = matches!(form, WorkspaceProjectForm::Named { .. });
+    let local_parent = use_signal(|| None::<Rc<dyn WorkspaceLocalParent>>);
+    let choosing_parent = use_signal(|| false);
+    let initial_name = initial_archive
+        .as_ref()
+        .map_or_else(String::new, archive_project_name);
+    let mut path = use_signal(move || initial_name);
     let mut selected = use_signal(ProjectTemplate::default);
+    let mut archive = use_signal(move || initial_archive);
     let mut filter = use_signal(String::new);
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let mut created = use_signal(|| None::<WorkspaceRecord>);
     let mut setup_result = use_signal(|| None::<bool>);
+    let mut setup_attempt = use_signal(|| 0_u32);
     let navigator = use_navigator();
     let selected_definition = definition(selected());
-    let path_error = validate_project_path(&path());
+    let starter = |template: crate::project_templates::TemplateDefinition| {
+        if named {
+            port.starter(template.template)
+        } else {
+            (managed_toolchains || template.command.is_none()).then_some(ProjectStarter {
+                description: template.description,
+                command: template.command,
+            })
+        }
+    };
+    let selected_starter = starter(selected_definition);
+    let archive_selected = archive().is_some();
+    let source_label = if archive_selected {
+        "ZIP archive"
+    } else {
+        selected_definition.label
+    };
+    let archive_limit = match form {
+        WorkspaceProjectForm::Named {
+            local_parent_picker: Err(_),
+        } => port.archive_import_limit(),
+        _ => None,
+    };
+    let on_archive_change = archive_limit.map(|limit| {
+        EventHandler::new(move |file: Option<dioxus::html::FileData>| {
+            error.set(None);
+            if let Some(file) = &file {
+                if let Some(problem) = archive_size_error(file, limit) {
+                    archive.set(None);
+                    error.set(Some(problem));
+                    return;
+                }
+                if path().trim().is_empty() {
+                    path.set(archive_project_name(file));
+                }
+            }
+            archive.set(file);
+        })
+    });
+    let command = if archive_selected {
+        None
+    } else {
+        selected_starter.and_then(|starter| starter.command)
+    };
+    let query = filter();
+    let templates: Vec<_> = TEMPLATES
+        .iter()
+        .copied()
+        .filter_map(|mut template| {
+            let available = starter(template);
+            if let Some(starter) = available {
+                template.description = starter.description;
+            }
+            template_matches(&template, &query).then_some((template, available.is_some()))
+        })
+        .collect();
+    let path_error = if named && path().contains('/') {
+        Some("Enter a project name. Choose the parent folder separately.".into())
+    } else {
+        validate_project_path(&path())
+    };
     rsx! {
         Modal {
-            title: if created().is_some() { "Building new project" } else { "New project" },
-            description: if let Some(workspace) = created() { format!("{} · {}", workspace.root, selected_definition.label) } else { "Create inside an exposed workspace root, then scaffold it in a live terminal.".into() },
+            title: if archive_selected { "Open Archive" } else if created().is_some() { "Building new project" } else { "New project" },
+            description: if let Some(workspace) = created() {
+                format!("{} · {source_label}", workspace.root)
+            } else if named {
+                String::new()
+            } else {
+                "Create inside an exposed workspace root, then scaffold it in a live terminal.".into()
+            },
             content_class: "max-w-225",
-            on_close: move |()| if !busy() {
+            on_close: move |()| if !busy() && !choosing_parent() {
                 if created().is_some() && setup_result().is_none() {
                     on_notice.call("Project setup continues in its terminal session.".into());
                 }
@@ -853,11 +1126,12 @@ fn WorkspaceProjectDialog(
             },
             if let Some(workspace) = created() {
                 div { class: "px-5 pt-3 pb-5",
-                    if let Some(command) = selected_definition.command {
+                    if let Some(command) = command {
                         div { class: "h-[min(34rem,calc(100svh-13rem))] min-h-72 overflow-hidden rounded-lg border border-border bg-background",
                             syntaxis_module_terminal::ProjectInitializerTerminal {
+                                key: "{setup_attempt}",
                                 workspace: workspace.clone(),
-                                command: command.to_owned(),
+                                command: port.prepare_initializer(command, &workspace.name),
                                 label: format!("Initialize {}", selected_definition.label),
                                 on_finished: {
                                     let management = management.clone();
@@ -888,18 +1162,30 @@ fn WorkspaceProjectDialog(
                         p { class: "mt-2.5 flex items-center gap-2 text-xs text-muted-foreground",
                             span { class: if setup_result() == Some(true) { "size-2 rounded-full bg-success" } else if setup_result() == Some(false) { "size-2 rounded-full bg-destructive" } else { "size-2 animate-pulse rounded-full bg-primary" } }
                             if setup_result() == Some(true) { "Setup finished successfully." }
-                            else if setup_result() == Some(false) { "Setup exited with an error. The terminal remains available for repairs." }
+                            else if setup_result() == Some(false) && named { "Setup exited with an error. Check the log, then retry or open the project's terminal." }
+                            else if setup_result() == Some(false) { "Setup exited with an error. Open the project to continue in its terminal." }
                             else { "You can interact with the initializer or leave it running in this terminal session." }
                         }
                     } else {
                         div { class: "grid min-h-52 place-items-center rounded-lg border border-dashed border-border bg-muted/20 text-center",
                             div {
-                                h3 { class: "font-semibold text-foreground", "Empty project created" }
-                                p { class: "mt-1 text-sm text-muted-foreground", "The workspace is registered and ready for files." }
+                                h3 { class: "font-semibold text-foreground",
+                                    if archive_selected { "Archive imported" } else { "Empty project created" }
+                                }
+                                p { class: "mt-1 text-sm text-muted-foreground",
+                                    if archive_selected { "The project is ready to open." }
+                                    else { "The workspace is registered and ready for files." }
+                                }
                             }
                         }
                     }
                     div { class: "mt-4 flex justify-end gap-2",
+                        if named && setup_result() == Some(false) {
+                            Button { label: "Retry setup", kind: ButtonKind::Ghost, onclick: move |_| {
+                                setup_result.set(None);
+                                *setup_attempt.write() += 1;
+                            } }
+                        }
                         Button { label: "Back to home", kind: ButtonKind::Ghost, onclick: move |_| {
                             if setup_result().is_none() {
                                 on_notice.call("Project setup continues in its terminal session.".into());
@@ -916,34 +1202,48 @@ fn WorkspaceProjectDialog(
             } else {
                 DialogForm {
                     crate::android::AndroidDestination { path: "/new-project", disabled: busy() }
-                    Field { control_id: "new-project-path", label: "Project name or path", error: error().or_else(|| path_error.clone()),
-                        TextInput { value: path(), placeholder: "MyAwesomeIdea", autofocus: true, disabled: busy(), oninput: move |event: FormEvent| { path.set(event.value()); error.set(None); } }
+                    Field { control_id: "new-project-path", label: if named { "Project name" } else { "Project name or path" }, error: error().or_else(|| path_error.clone()),
+                        TextInput { value: path(), placeholder: if named { "my-project" } else { "MyAwesomeIdea" }, autofocus: true, disabled: busy(), oninput: move |event: FormEvent| { path.set(event.value()); error.set(None); } }
                     }
-                    if !managed_toolchains {
+                    if let WorkspaceProjectForm::Named { local_parent_picker } = form {
+                        WorkspaceProjectDestination {
+                            id: "new-project",
+                            local_parent_picker,
+                            local_parent,
+                            choosing_parent,
+                            disabled: busy(),
+                            on_change: move |()| error.set(None),
+                            archive: archive(),
+                            on_archive_change,
+                        }
+                    } else if !named && !managed_toolchains {
                         p { class: "text-xs text-muted-foreground", "Create an empty project, then use the terminal to run tools installed in this runtime. Managed toolchain templates are unavailable." }
                     }
-                    fieldset { disabled: busy(),
-                        legend { class: "mb-2 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase", "Start from" }
-                        TextInput { value: filter(), placeholder: "Filter frameworks and runtimes…", disabled: busy(), oninput: move |event: FormEvent| filter.set(event.value()) }
-                        div { class: "mt-3 max-h-[min(25rem,44svh)] space-y-4 overflow-y-auto pr-1",
-                            for category in CATEGORIES {
-                                if category_has_matches(category, &filter()) && (managed_toolchains || category == crate::project_templates::TemplateCategory::Basics) {
-                                    section {
-                                        h3 { class: "mb-1.5 text-[10px] font-semibold tracking-wide text-muted-foreground uppercase", "{category.label()}" }
-                                        div { class: "grid grid-cols-4 gap-2 max-md:grid-cols-2",
-                                            for template in TEMPLATES {
-                                                if template.category == category && template_matches(&template, &filter()) && (managed_toolchains || template.command.is_none()) {
-                                                    button {
-                                                        r#type: "button",
-                                                        class: if selected() == template.template { "flex min-w-0 items-center gap-2.5 rounded-lg border border-primary bg-primary/8 p-3 text-left" } else { "flex min-w-0 items-center gap-2.5 rounded-lg border border-border bg-card p-3 text-left hover:bg-accent" },
-                                                        "aria-pressed": selected() == template.template,
-                                                        onclick: move |_| selected.set(template.template),
-                                                        span { class: "grid size-8 shrink-0 place-items-center", TemplateIcon { icon: template.icon } }
-                                                        span { class: "min-w-0",
-                                                            strong { class: "block truncate text-xs", "{template.label}" }
-                                                            small { class: "block truncate text-[10px] text-muted-foreground", "{template.description}" }
+                    if !archive_selected {
+                        fieldset { disabled: busy(),
+                            legend { class: "mb-2 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase", "Start from" }
+                            TextInput { value: filter(), placeholder: "Filter frameworks and runtimes…", disabled: busy(), oninput: move |event: FormEvent| filter.set(event.value()) }
+                            div { id: "new-project-templates", class: "mt-3 max-h-[clamp(8rem,calc(var(--app-height,100dvh)-25rem),25rem)] space-y-4 overflow-y-auto pr-1",
+                                for category in CATEGORIES {
+                                    if templates.iter().any(|(template, _)| template.category == category) {
+                                        section {
+                                            h3 { class: "mb-1.5 text-[10px] font-semibold tracking-wide text-muted-foreground uppercase", "{category.label()}" }
+                                            div { class: "grid grid-cols-4 gap-2 max-md:grid-cols-2",
+                                                for (template, available) in templates.iter().copied().filter(|(template, _)| template.category == category) {
+                                                        button {
+                                                            r#type: "button",
+                                                            class: if selected() == template.template { "flex min-w-0 items-center gap-2.5 rounded-lg border border-primary bg-primary/8 p-3 text-left" } else { "flex min-w-0 items-center gap-2.5 rounded-lg border border-border bg-card p-3 text-left enabled:hover:bg-accent disabled:cursor-not-allowed disabled:text-muted-foreground" },
+                                                            disabled: !available,
+                                                            "aria-pressed": selected() == template.template,
+                                                            onclick: move |_| selected.set(template.template),
+                                                            span { class: "grid size-8 shrink-0 place-items-center", TemplateIcon { icon: template.icon } }
+                                                            span { class: "min-w-0",
+                                                                strong { class: "block truncate text-xs", "{template.label}" }
+                                                                small { class: "block truncate text-[10px] text-muted-foreground",
+                                                                    if available { "{template.description}" } else { "Unavailable" }
+                                                                }
+                                                            }
                                                         }
-                                                    }
                                                 }
                                             }
                                         }
@@ -953,15 +1253,33 @@ fn WorkspaceProjectDialog(
                         }
                     }
                     DialogActions {
-                        Button { label: "Cancel", kind: ButtonKind::Ghost, disabled: busy(), onclick: move |_| dialog.set(HomeDialog::None) }
-                        Button { label: if busy() { "Creating…" } else { "Create project" }, kind: ButtonKind::Primary, disabled: busy() || path().trim().is_empty() || path_error.is_some(), onclick: move |_| {
+                        Button { label: "Cancel", kind: ButtonKind::Ghost, disabled: busy() || choosing_parent(), onclick: move |_| dialog.set(HomeDialog::None) }
+                        Button { label: if busy() && archive_selected { "Importing…" } else if busy() { "Creating…" } else if archive_selected { "Import project" } else { "Create project" }, kind: ButtonKind::Primary, disabled: busy() || choosing_parent() || (!archive_selected && selected_starter.is_none()) || path().trim().is_empty() || path_error.is_some(), onclick: move |_| {
                             busy.set(true);
+                            error.set(None);
                             let requested_path = path().trim().to_owned();
+                            let local_parent = local_parent();
+                            let archive = archive();
                             let port = port.clone();
                             spawn(async move {
-                                match port.create_project(&requested_path).await {
+                                let result = if let Some(archive) = archive {
+                                    match archive.read_bytes().await {
+                                        Ok(bytes) => port.create_project_from_archive(&requested_path, bytes.to_vec()).await,
+                                        Err(_) => Err(AppError::new(
+                                            AppErrorCode::InvalidInput,
+                                            "Could not read the selected ZIP archive.",
+                                            syntaxis_app_contracts::RetryAdvice::Never,
+                                            syntaxis_app_contracts::ErrorSource::Files,
+                                        )),
+                                    }
+                                } else if let Some(parent) = local_parent {
+                                    parent.create_project(&requested_path).await
+                                } else {
+                                    port.create_project(&requested_path).await
+                                };
+                                match result {
                                     Ok(workspace) => {
-                                        setup_result.set(selected_definition.command.is_none().then_some(true));
+                                        setup_result.set(command.is_none().then_some(true));
                                         created.set(Some(workspace));
                                         on_changed.call(());
                                     }
@@ -975,6 +1293,24 @@ fn WorkspaceProjectDialog(
             }
         }
     }
+}
+
+fn archive_size_error(file: &dioxus::html::FileData, limit: u64) -> Option<String> {
+    (file.size() > limit).then(|| {
+        format!(
+            "Choose a ZIP archive of {} MiB or less.",
+            limit / (1024 * 1024)
+        )
+    })
+}
+
+fn archive_project_name(file: &dioxus::html::FileData) -> String {
+    let filename = file.name();
+    filename
+        .rsplit_once('.')
+        .filter(|(_, extension)| extension.eq_ignore_ascii_case("zip"))
+        .map_or(filename.as_str(), |(name, _)| name)
+        .to_owned()
 }
 
 fn parent_folder(path: &str) -> Option<String> {
@@ -1005,9 +1341,14 @@ fn validate_project_path(path: &str) -> Option<String> {
 
 #[component]
 fn WorkspaceShell() -> Element {
-    let services = use_context::<AppServices>();
     let route = use_route::<Route>();
     let (slug, section, title) = route_workspace(&route);
+    rsx! { WorkspaceContent { key: "{slug}", slug, section, title } }
+}
+
+#[component]
+fn WorkspaceContent(slug: String, section: WorkspaceSection, title: String) -> Element {
+    let services = use_context::<AppServices>();
     let runtime_status = services.runtime_status().cloned();
     let runtime = use_resource(move || {
         let runtime_status = runtime_status.clone();
@@ -1023,8 +1364,9 @@ fn WorkspaceShell() -> Element {
     let notifications_enabled = services.notifications().is_some();
     let catalog = services.workspace_catalog().cloned();
     let resolve_slug = slug.clone();
-    let resolved = use_resource(move || {
-        let catalog = catalog.clone();
+    let resolve_catalog = catalog.clone();
+    let mut resolved = use_resource(move || {
+        let catalog = resolve_catalog.clone();
         let slug = resolve_slug.clone();
         async move {
             match catalog {
@@ -1036,6 +1378,8 @@ fn WorkspaceShell() -> Element {
             }
         }
     });
+    let mut reconnecting = use_signal(|| false);
+    let mut reconnect_error = use_signal(|| None::<String>);
     let active = use_active_workspace();
     use_context_provider(|| active);
     let files_controller = syntaxis_module_files::use_files_controller();
@@ -1059,6 +1403,13 @@ fn WorkspaceShell() -> Element {
         .preview()
         .cloned()
         .expect("Preview services are required");
+    let retain_guest_preview = preview.guest_loopback();
+    let mut visited_guest_preview = use_signal(|| false);
+    use_effect(use_reactive((&section,), move |(section,)| {
+        if retain_guest_preview && section == WorkspaceSection::Preview {
+            visited_guest_preview.set(true);
+        }
+    }));
     let ai = services.ai().cloned().expect("AI services are required");
     use_context_provider(|| terminal);
     use_context_provider(|| git.clone());
@@ -1126,12 +1477,26 @@ fn WorkspaceShell() -> Element {
             if let Some(catalog) = persist_catalog.clone() {
                 spawn(async move {
                     let _ = catalog.touch(&workspace).await;
-                    let _ = catalog.remember_section(&workspace, section).await;
                 });
             }
         }
     });
+    let section_catalog = catalog.clone();
+    use_effect(use_reactive((&section,), move |(section,)| {
+        if let (Some(catalog), Some(Ok(workspace))) = (section_catalog.clone(), resolved()) {
+            spawn(async move {
+                let _ = catalog.remember_section(&workspace, section).await;
+            });
+        }
+    }));
     if let Some(Ok(workspace)) = resolved() {
+        let show_preview = section == WorkspaceSection::Preview;
+        let guest_preview = if retain_guest_preview && (show_preview || visited_guest_preview()) {
+            active.current()
+        } else {
+            None
+        };
+        let show_outlet = !show_preview || guest_preview.is_none();
         return rsx! {
             WorkspaceShellFrame {
                 workspace,
@@ -1143,18 +1508,53 @@ fn WorkspaceShell() -> Element {
                 header_actions: rsx! {
                     if notifications_enabled { NotificationMenu {} }
                     if let Some(action) = auth_action { AuthActionButton { action } }
+                    ConnectionSettingsControl {}
                 },
-                Outlet::<Route> {}
+                if let Some(workspace) = guest_preview {
+                    // The guest HTTP bridge is bound to this iframe's browsing context.
+                    div { class: "size-full min-h-0", hidden: !show_preview,
+                        syntaxis_module_preview::PreviewView { key: "{workspace.id.0}", workspace }
+                    }
+                }
+                if show_outlet {
+                    Outlet::<Route> {}
+                }
             }
         };
     }
     if let Some(Err(problem)) = resolved() {
+        let can_reconnect = catalog.filter(|catalog| {
+            problem.code == AppErrorCode::PermissionDenied && catalog.can_reconnect(&slug)
+        });
+        let message = reconnect_error().unwrap_or(problem.message);
         return rsx! {
             div { class: "grid size-full place-items-center bg-card p-6 text-center",
                 div { class: "max-w-md",
                     h1 { class: "text-lg font-semibold text-foreground", "Workspace unavailable" }
-                    p { class: "mt-2 text-sm text-destructive", "{problem.message}" }
-                    Link { class: "mt-4 inline-flex rounded-md bg-primary px-3 py-2 text-sm font-semibold text-primary-foreground", to: Route::Home {}, "Back to projects" }
+                    p { class: "mt-2 text-sm text-destructive", role: "alert", "{message}" }
+                    div { class: "mt-4 flex flex-wrap items-center justify-center gap-2",
+                        if let Some(catalog) = can_reconnect {
+                            Button {
+                                label: if reconnecting() { "Requesting access…" } else { "Reconnect folder" },
+                                kind: ButtonKind::Primary,
+                                disabled: reconnecting(),
+                                onclick: move |_| {
+                                    let catalog = catalog.clone();
+                                    let slug = slug.clone();
+                                    reconnecting.set(true);
+                                    reconnect_error.set(None);
+                                    spawn(async move {
+                                        match catalog.reconnect(&slug).await {
+                                            Ok(()) => resolved.restart(),
+                                            Err(error) => reconnect_error.set(Some(error.message)),
+                                        }
+                                        reconnecting.set(false);
+                                    });
+                                }
+                            }
+                        }
+                        Link { class: "inline-flex rounded-md px-3 py-2 text-sm font-semibold text-primary hover:bg-accent", to: Route::Home {}, "Back to projects" }
+                    }
                 }
             }
         };
@@ -1168,19 +1568,14 @@ struct RuntimePresentation {
     label: String,
     message: String,
     tone: Tone,
-    folder_action_title: String,
     folder_action_description: String,
     folder_dialog_description: String,
 }
 
 fn runtime_presentation(state: Option<&Result<RuntimeState, AppError>>) -> RuntimePresentation {
     match state {
-        Some(Ok(RuntimeState::Ready {
-            identity,
-            capabilities,
-        })) => {
+        Some(Ok(RuntimeState::Ready { identity, .. })) => {
             let local = identity.location == ExecutionLocation::Local;
-            let unrestricted = capabilities.supports(RuntimeCapability::UnrestrictedWorkspaceRoots);
             RuntimePresentation {
                 eyebrow: if local {
                     "LOCAL WORKSPACES".into()
@@ -1190,11 +1585,6 @@ fn runtime_presentation(state: Option<&Result<RuntimeState, AppError>>) -> Runti
                 label: identity.label.clone(),
                 message: format!("{} is ready", identity.label),
                 tone: Tone::Success,
-                folder_action_title: if unrestricted {
-                    "Open folder".into()
-                } else {
-                    "Open workspace folder".into()
-                },
                 folder_action_description: if local {
                     "Browse local folders".into()
                 } else {
@@ -1213,7 +1603,6 @@ fn runtime_presentation(state: Option<&Result<RuntimeState, AppError>>) -> Runti
                 label: "Runtime unavailable".into(),
                 message: message.clone(),
                 tone: Tone::Destructive,
-                folder_action_title: "Open workspace folder".into(),
                 folder_action_description: "Browse exposed folders".into(),
                 folder_dialog_description:
                     "Choose a project folder exposed by the connected runtime.".into(),
@@ -1224,11 +1613,52 @@ fn runtime_presentation(state: Option<&Result<RuntimeState, AppError>>) -> Runti
             label: "Connecting".into(),
             message: "Connecting to the workspace runtime".into(),
             tone: Tone::Neutral,
-            folder_action_title: "Open workspace folder".into(),
             folder_action_description: "Browse exposed folders".into(),
             folder_dialog_description: "Choose a project folder exposed by the connected runtime."
                 .into(),
         },
+    }
+}
+
+#[component]
+fn ConnectionSettingsControl() -> Element {
+    let services = use_context::<AppServices>();
+    let terminal = services.terminal().cloned().unwrap_or_default();
+    let git = services.git().cloned().unwrap_or_default();
+    let has_wisp = terminal.network().is_some();
+    let has_git = git.connection().is_some();
+    use_context_provider(|| terminal);
+    use_context_provider(|| git);
+    let mut open = use_signal(|| false);
+    let mut wisp_open = use_signal(|| false);
+    let mut git_open = use_signal(|| false);
+    if !has_wisp && !has_git {
+        return rsx! {};
+    }
+    rsx! {
+        InteractivePopover {
+            id: "connection-settings",
+            label: "Settings",
+            open: open(),
+            on_open_change: move |next| open.set(next),
+            trigger_class: "touch-target grid size-8 place-items-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground",
+            content_class: "absolute right-0 top-[calc(100%+6px)] z-80 grid w-44 gap-1 rounded-lg border border-border bg-popover p-1 shadow-lg",
+            trigger: rsx! { Icon { icon: AppIcon::Settings, size: 15 } },
+            if has_wisp {
+                Button { label: "Wisp relay", kind: ButtonKind::Ghost, onclick: move |_| { open.set(false); wisp_open.set(true); } }
+            }
+            if has_git {
+                Button { label: "Git connection", kind: ButtonKind::Ghost, onclick: move |_| { open.set(false); git_open.set(true); } }
+            }
+        }
+        if wisp_open() {
+            syntaxis_module_terminal::TerminalNetworkDialog { on_close: move |()| wisp_open.set(false) }
+        }
+        if git_open() {
+            Modal { title: "Git settings", on_close: move |()| git_open.set(false),
+                syntaxis_module_git::GitConnectionForm { expanded: true }
+            }
+        }
     }
 }
 

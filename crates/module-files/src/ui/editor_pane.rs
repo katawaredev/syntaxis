@@ -13,6 +13,7 @@ pub(super) struct EditorPaneState {
     pub(super) loading_path: Signal<Option<String>>,
     pub(super) diff: Signal<Option<UnifiedDiff>>,
     pub(super) markdown_preview: Signal<bool>,
+    pub(super) html_preview: Signal<bool>,
     pub(super) svg_preview: Signal<bool>,
     pub(super) csv_preview: Signal<bool>,
     pub(super) language_service_connections: Signal<Vec<LanguageServiceConfig>>,
@@ -36,6 +37,7 @@ pub(super) struct EditorPaneState {
 pub(super) fn EditorPane(
     active_document: Option<ActiveDocumentView>,
     active_markdown: bool,
+    active_html: bool,
     active_svg: bool,
     active_csv: bool,
     initial_loading: bool,
@@ -50,6 +52,7 @@ pub(super) fn EditorPane(
         loading_path,
         diff,
         markdown_preview,
+        html_preview,
         svg_preview,
         csv_preview,
         language_service_connections,
@@ -98,6 +101,11 @@ pub(super) fn EditorPane(
                         MarkdownPreview { source: contents }
                     }
                 }
+                Some(
+                    ActiveDocumentView::Text { contents, .. },
+                ) if diff().is_none() && active_html && html_preview() => rsx! {
+                    HtmlPreview { source: contents }
+                },
                 Some(
                     ActiveDocumentView::Text { path, contents, .. },
                 ) if diff().is_none() && active_svg && svg_preview() => rsx! {

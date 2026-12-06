@@ -58,6 +58,7 @@ pub fn AiView(
     on_activate_worktree: EventHandler<WorktreeInfo>,
 ) -> Element {
     let ports = use_context::<AiPorts>();
+    let settings_section = default_settings_section(&ports);
     let ai_ui = use_context::<crate::AiUiState>();
     let files = use_context::<FilesUiState>();
     let file_ports = use_context::<FilesPorts>();
@@ -319,7 +320,10 @@ pub fn AiView(
             if conversation_id.is_empty() {
                 return;
             }
-            let key = format!("syntaxis:ai-draft:{draft_workspace_id}:{conversation_id}");
+            let key = format!(
+                "{}{conversation_id}",
+                crate::draft_storage_prefix(&draft_workspace_id)
+            );
             if loaded_draft_key() == key {
                 return;
             }
@@ -703,7 +707,7 @@ pub fn AiView(
                             r#type: "button",
                             onclick: {
                                 let workspace_id = workspace.id.clone();
-                                move |_| on_navigate.call(NavigationIntent::AiSettings { workspace: workspace_id.clone(), section: AiSettingsSection::General })
+                                move |_| on_navigate.call(NavigationIntent::AiSettings { workspace: workspace_id.clone(), section: settings_section })
                             },
                             "Settings"
                         }
@@ -2376,6 +2380,11 @@ pub fn AiSettingsView(
     on_navigate: EventHandler<NavigationIntent>,
 ) -> Element {
     let ports = use_context::<AiPorts>();
+    let section = if section == AiSettingsSection::General {
+        default_settings_section(&ports)
+    } else {
+        section
+    };
     let settings_port = ports.settings().cloned();
     let mut settings = use_signal(AiProviderSettings::default);
     let model_workspace = workspace.clone();
@@ -2608,6 +2617,16 @@ pub fn AiSettingsView(
             }
         }
         if let Some((message, tone)) = notice() { Toast { message, tone, on_close: move |()| notice.set(None) } }
+    }
+}
+
+fn default_settings_section(ports: &AiPorts) -> AiSettingsSection {
+    if !supports_section(ports, AiSettingsSection::General)
+        && supports_section(ports, AiSettingsSection::ProviderAccounts)
+    {
+        AiSettingsSection::ProviderAccounts
+    } else {
+        AiSettingsSection::General
     }
 }
 

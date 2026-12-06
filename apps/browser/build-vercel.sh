@@ -43,7 +43,6 @@ bun run build:editor
 bun run build:browser-archive
 bun run build:browser-git
 bun run build:browser-terminal
-bun run build:browser-ai
 
 dx build \
   --package syntaxis-browser \

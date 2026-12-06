@@ -31,7 +31,7 @@ const CACHE_ROOTS: &[&str] = &[
     "go/pkg/sumdb",
 ];
 
-const TOOL_ROOTS: &[&str] = &[".bun", ".deno", ".rustup"];
+const TOOL_ROOTS: &[&str] = &[".bun", ".rustup"];
 
 pub(super) fn purge() -> Result<usize, String> {
     let home = env::var_os("HOME")

@@ -1,30 +1,14 @@
 use dioxus::prelude::*;
-use syntaxis_ui::prelude::{AppIcon, ControlSize, DialogActions, DialogForm, IconButton, Modal};
+use syntaxis_ui::prelude::{DialogActions, DialogForm, Modal};
 
 use crate::TerminalPorts;
-
-#[component]
-pub(super) fn TerminalNetworkControl() -> Element {
-    let mut open = use_signal(|| false);
-    rsx! {
-        IconButton {
-            label: "Terminal network settings",
-            icon: AppIcon::Settings,
-            size: ControlSize::Small,
-            onclick: move |_| open.set(true),
-        }
-        if open() {
-            TerminalNetworkDialog { on_close: move |()| open.set(false) }
-        }
-    }
-}
 
 #[allow(
     clippy::clone_on_ref_ptr,
     reason = "PortHandle is Rc on WASM and Arc on native targets"
 )]
 #[component]
-fn TerminalNetworkDialog(on_close: EventHandler<()>) -> Element {
+pub fn TerminalNetworkDialog(on_close: EventHandler<()>) -> Element {
     let ports = use_context::<TerminalPorts>();
     let Some(port) = ports.network().cloned() else {
         return rsx! {};
@@ -42,12 +26,8 @@ fn TerminalNetworkDialog(on_close: EventHandler<()>) -> Element {
     let initial = result.as_ref().and_then(|result| result.as_ref().ok());
     let relay =
         draft().unwrap_or_else(|| initial.map_or_else(String::new, |value| value.relay.clone()));
-    let demo_available = initial.is_some_and(|value| value.demo.is_some());
-    let relay_help = if demo_available {
-        "Leave blank to use this site's demo relay. It may take a minute to wake up."
-    } else {
-        "Leave blank to turn off guest networking."
-    };
+    let default_available = initial.is_some_and(|value| value.demo.is_some());
+    let relay_help = "Leave blank to use the workspace or site default, when configured.";
     let problem = error().or_else(|| match result.as_ref() {
         Some(Err(error)) if draft().is_none() => Some(error.message.clone()),
         _ => None,
@@ -57,8 +37,8 @@ fn TerminalNetworkDialog(on_close: EventHandler<()>) -> Element {
 
     rsx! {
         Modal {
-            title: "Terminal network settings",
-            description: "Choose a Wisp relay for the Linux terminal. This setting is saved in this browser.",
+            title: "Wisp relay",
+            description: "Choose a relay for the Linux guest. This setting is saved in this browser.",
             on_close,
             DialogForm {
                 form {
@@ -105,7 +85,7 @@ fn TerminalNetworkDialog(on_close: EventHandler<()>) -> Element {
                     p { id: "terminal-wisp-help", class: "text-xs text-muted-foreground",
                         "{relay_help} Changes take effect after you reload the page."
                     }
-                    if demo_available && !relay.is_empty() {
+                    if default_available && !relay.is_empty() {
                         button {
                             r#type: "button",
                             class: "justify-self-start rounded-sm text-xs font-medium text-primary underline focus-visible:outline-2 focus-visible:outline-ring",
@@ -115,7 +95,7 @@ fn TerminalNetworkDialog(on_close: EventHandler<()>) -> Element {
                                 error.set(None);
                                 saved.set(false);
                             },
-                            "Use demo relay"
+                            "Use default relay"
                         }
                     }
                     div { id: "terminal-wisp-result", role: "status", class: "text-xs",

@@ -22,17 +22,29 @@ const cacheKey = createHash("sha256")
   .update(
     readFileSync(resolve(root, "crates/runtime-browser/bridge-src/terminal/unkernel-runtime.js")),
   )
+  .update(
+    readFileSync(resolve(root, "crates/runtime-browser/bridge-src/terminal/guest-preview.js")),
+  )
   .update(readFileSync(resolve(root, "crates/runtime-browser/bridge-src/terminal/workspace-fs.js")))
   .update(
     readFileSync(resolve(root, "crates/runtime-browser/bridge-src/terminal/language-transport.js")),
   )
   .update(readFileSync(resolve(root, "crates/runtime-browser/bridge-src/terminal/toolchains.mjs")))
+  .update(readFileSync(resolve(root, "crates/runtime-browser/bridge-src/terminal/guest-pi.js")))
+  .update(
+    readFileSync(resolve(root, "crates/runtime-browser/bridge-src/terminal/guest-pi-auth.js")),
+  )
+  .update(readFileSync(resolve(root, "crates/runtime-browser/bridge-src/terminal/pi-mapping.js")))
+  .update(readFileSync(resolve(root, "crates/runtime-browser/bridge-src/terminal/pi-transport.js")))
+  .update(
+    readFileSync(resolve(root, "crates/runtime-browser/bridge-src/terminal/notifications.js")),
+  )
   .update(readFileSync(resolve(root, "scripts/build-browser-unkernel.mjs")))
   .update(readFileSync(manifest))
   .update(readFileSync(lockfile))
   .digest("hex");
 
-await buildUnkernelAssets(root, cacheKey);
+await buildUnkernelAssets(root);
 execFileSync(process.execPath, [resolve(root, "scripts/build-terminal.mjs")], { stdio: "inherit" });
 cpSync(
   resolve(root, "crates/runtime-remote/assets/terminal.bundle.js"),

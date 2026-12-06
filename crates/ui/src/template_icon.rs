@@ -24,13 +24,11 @@ pub enum ProjectTemplateIcon {
     Solid,
     Nuxt,
     Hono,
-    Fresh,
     Expo,
     Tauri,
     Python,
     Django,
     Go,
-    Deno,
     Bun,
     Nodejs,
 }
@@ -89,9 +87,6 @@ pub fn TemplateIcon(icon: ProjectTemplateIcon, #[props(default = 24)] size: u32)
         ProjectTemplateIcon::Hono => rsx! {
             color::Hono { size }
         },
-        ProjectTemplateIcon::Fresh => rsx! {
-            color::Fresh { size }
-        },
         ProjectTemplateIcon::Expo => rsx! {
             monochrome::Expo { size }
         },
@@ -106,9 +101,6 @@ pub fn TemplateIcon(icon: ProjectTemplateIcon, #[props(default = 24)] size: u32)
         },
         ProjectTemplateIcon::Go => rsx! {
             color::Go { size }
-        },
-        ProjectTemplateIcon::Deno => rsx! {
-            monochrome::Deno { size }
         },
         ProjectTemplateIcon::Bun => rsx! {
             monochrome::Bun { size }

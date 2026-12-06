@@ -91,6 +91,8 @@ pub enum ClientMessage {
     Create {
         name: Option<String>,
         size: TerminalSize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
     },
     Attach {
         session_id: SessionId,
@@ -127,7 +129,11 @@ impl ClientMessage {
                 TerminalErrorCode::InvalidProtocol,
                 "Unsupported terminal protocol version",
             )),
-            Self::Create { name, size } => {
+            Self::Create {
+                name,
+                size,
+                command,
+            } => {
                 if name
                     .as_ref()
                     .is_some_and(|name| name.len() > MAX_SESSION_NAME_BYTES)
@@ -135,6 +141,16 @@ impl ClientMessage {
                     return Err(TerminalError::new(
                         TerminalErrorCode::InvalidRequest,
                         "Terminal session name is too long",
+                    ));
+                }
+                if command.as_ref().is_some_and(|command| {
+                    command.trim().is_empty()
+                        || command.len() > MAX_INPUT_BYTES
+                        || command.contains('\0')
+                }) {
+                    return Err(TerminalError::new(
+                        TerminalErrorCode::InvalidRequest,
+                        "Invalid terminal startup command",
                     ));
                 }
                 validate_size(*size)
@@ -319,6 +335,7 @@ mod tests {
         let create = ClientMessage::Create {
             name: Some("n".repeat(MAX_SESSION_NAME_BYTES + 1)),
             size: TerminalSize::DEFAULT,
+            command: None,
         };
         assert_eq!(
             create

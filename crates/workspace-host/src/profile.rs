@@ -128,12 +128,6 @@ fn detect_technologies(root: &Path) -> Vec<Technology> {
     } else if package.is_some() {
         push_unique(&mut technologies, Technology::Npm);
     }
-    if root.join("deno.json").exists()
-        || root.join("deno.jsonc").exists()
-        || root.join("deno.lock").exists()
-    {
-        push_unique(&mut technologies, Technology::Deno);
-    }
     if has_any(
         root,
         &[
@@ -153,35 +147,8 @@ fn detect_technologies(root: &Path) -> Vec<Technology> {
         push_unique(&mut technologies, Technology::Nodejs);
     }
 
-    for (dependency, technology) in [
-        ("next", Technology::Nextjs),
-        ("react", Technology::React),
-        ("vue", Technology::Vue),
-        ("svelte", Technology::Svelte),
-        ("@angular/core", Technology::Angular),
-        ("astro", Technology::Astro),
-        ("vite", Technology::Vite),
-        ("@biomejs/biome", Technology::Biome),
-        ("eslint", Technology::Eslint),
-        ("prettier", Technology::Prettier),
-        ("jest", Technology::Jest),
-        ("vitest", Technology::Vitest),
-        ("playwright", Technology::Playwright),
-        ("prisma", Technology::Prisma),
-        ("@prisma/client", Technology::Prisma),
-        ("graphql", Technology::Graphql),
-        ("firebase", Technology::Firebase),
-        ("@supabase/supabase-js", Technology::Supabase),
-        ("mongodb", Technology::Mongodb),
-        ("mongoose", Technology::Mongodb),
-        ("redis", Technology::Redis),
-        ("ioredis", Technology::Redis),
-        ("webpack", Technology::Webpack),
-        ("rollup", Technology::Rollup),
-    ] {
-        if dependencies.iter().any(|name| name == dependency) {
-            push_unique(&mut technologies, technology);
-        }
+    for technology in syntaxis_workspace::package_dependency_technologies(&dependencies) {
+        push_unique(&mut technologies, technology);
     }
     if dependencies
         .iter()

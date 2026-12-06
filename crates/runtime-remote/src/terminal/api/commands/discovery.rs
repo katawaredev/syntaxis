@@ -1,7 +1,9 @@
 use super::RunCommand;
 use regex::Regex;
 use std::{collections::HashSet, fs, path::Path};
-use syntaxis_terminal::{justfile_commands, makefile_commands, package_json_commands};
+use syntaxis_terminal::{
+    cargo_commands, django_commands, justfile_commands, makefile_commands, package_json_commands,
+};
 const MAX_COMMANDS: usize = 200;
 const MAX_CONFIG_BYTES: u64 = 2 * 1024 * 1024;
 pub(super) fn discover(root: &Path) -> Vec<RunCommand> {
@@ -125,15 +127,6 @@ fn add_toml_table_tasks(
     }
 }
 fn discover_json_tasks(root: &Path, commands: &mut Vec<RunCommand>, seen: &mut HashSet<String>) {
-    if let Some(contents) =
-        read_file(&root.join("deno.json")).or_else(|| read_file(&root.join("deno.jsonc")))
-        && let Ok(config) = serde_json::from_str::<serde_json::Value>(&contents)
-        && let Some(tasks) = config.get("tasks").and_then(serde_json::Value::as_object)
-    {
-        for name in tasks.keys() {
-            add_detected(commands, seen, "deno", name, format!("deno task {name}"));
-        }
-    }
     if let Some(contents) = read_file(&root.join("composer.json"))
         && let Ok(config) = serde_json::from_str::<serde_json::Value>(&contents)
         && let Some(scripts) = config.get("scripts").and_then(serde_json::Value::as_object)
@@ -201,34 +194,14 @@ fn discover_common_projects(
     seen: &mut HashSet<String>,
 ) {
     if root.join("Cargo.toml").exists() {
-        for (label, command) in [
-            ("check", "cargo check --workspace"),
-            ("test", "cargo test --workspace"),
-            ("clippy", "cargo clippy --workspace --all-targets"),
-            ("build", "cargo build --workspace"),
-        ] {
-            add_detected(commands, seen, "cargo", label, command.to_owned());
-        }
+        add_shared(commands, seen, cargo_commands());
     }
     if root.join("go.mod").exists() {
         add_detected(commands, seen, "go", "test", "go test ./...".into());
         add_detected(commands, seen, "go", "build", "go build ./...".into());
     }
     if root.join("manage.py").exists() {
-        add_detected(
-            commands,
-            seen,
-            "django",
-            "runserver",
-            "python manage.py runserver".into(),
-        );
-        add_detected(
-            commands,
-            seen,
-            "django",
-            "test",
-            "python manage.py test".into(),
-        );
+        add_shared(commands, seen, django_commands());
     }
     if root.join("pom.xml").exists() {
         let runner = if root.join("mvnw").exists() {

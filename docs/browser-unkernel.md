@@ -2,7 +2,7 @@
 
 `apps/browser` uses the pinned `unkernel` SDK to run Alpine Linux inside a Web
 Worker. It powers the standalone browser terminal, browser language servers,
-and the AI panel's shell tool.
+and the native Pi agent in the AI panel.
 
 ## Getting started
 
@@ -36,11 +36,19 @@ requires no relay. Installed binaries take precedence and persist for that
 workspace. You can preinstall a bundle with `syntaxis-install node` or
 `syntaxis-install python`.
 
-To download other packages, use package registries, or run remote Git commands
-from the terminal, open the cog in the browser terminal toolbar. Enter your
-trusted Wisp relay's `wss://` URL, save, and reload. The browser remembers the
-choice across workspaces on this site. A saved blank URL uses the site's demo
-relay when the site has configured one. Otherwise it turns guest networking off.
+The Terminal's **Run command** menu reads project scripts and targets when it
+opens. It detects JavaScript package scripts, Just and Make targets, and common
+Cargo and Django commands at the workspace root. Each selection opens its own
+terminal with that command. Package managers and build tools outside the
+bundled toolchains need to be installed in the guest.
+
+When opened on loopback, `just serve-browser` supplies a local Wisp relay for
+package downloads and remote Git commands. It allows the same public HTTPS
+destinations as the hosted demo, including Alpine, npm, PyPI and GitHub.
+To use a different relay, open **Settings → Wisp relay**, enter its `wss://` URL,
+save, and reload. The browser remembers the choice across workspaces on this
+site. Clearing it restores the workspace setting or the local development or
+hosted default. A bare deployment relay URL uses `/wisp/`.
 
 The browser falls back to the workspace's `.syntaxis/unkernel.json` until a
 relay preference has been saved locally. Workspace configurations can
@@ -71,9 +79,30 @@ git clone https://github.com/katawaredev/syntaxis.git
 
 Alpine's image starts with its main package repository. Some packages require
 enabling its matching community repository. Upstream's bundled command helpers
-may also acquire tools; these use the same explicitly configured guest network.
+may also acquire tools through the guest's relay.
 
 ## Files and persistence
+
+From Home, choose **New Project** and enter a project name. The server and browser
+share the template catalog. Unavailable starters appear disabled in their runtime.
+Empty, Node.js, Rust, and Dioxus can generate project files without guest
+networking. Rust and Dioxus use source templates.
+Alpine's Cargo failed to start under the browser guest's default memory
+configuration during testing.
+
+The Python, Go, .NET Console, Blazor, ASP.NET Core API, and .NET Aspire starters can
+install their Alpine toolchains with a configured Wisp relay.
+Bun, Django, Vite, Vite+, React, Vue, shadcn/ui, SvelteKit, SolidStart, Next.js,
+Astro, Nuxt, TanStack Start, React Router, Hono, Cloudflare Workers, Expo, and Tauri
+also use guest networking during scaffolding. Initializers that need native
+filesystem semantics run on the guest disk and copy their project files into
+the workspace. Install project dependencies separately from scaffolding.
+If a starter download fails, check the relay in **Settings → Wisp relay**.
+**Retry setup** is available in the creation dialog while it remains open. Package installs that need links can run on the guest
+disk using the terminal or in a local checkout. Expo and Tauri generate source
+projects for use with the appropriate mobile or desktop toolchain. The Aspire
+starter generates a solution with an AppHost, Blazor app, and API. It uses the
+upstream default without container-backed Redis.
 
 The workspace remains authoritative in OPFS or the user-selected local directory.
 The adapter exports it over local 9p/vsock; no whole-workspace snapshot or Syntaxis
@@ -88,6 +117,9 @@ disk backed by IndexedDB, outside the workspace file tree. An IndexedDB registry
 prevents two tabs from opening the same guest disk. Switching the active directory
 flushes/stops the previous guest when the next operation acquires a kernel.
 Workspace ZIP export does not include installed packages or the guest disk.
+On Home, confirming **Delete files and remove** stops this project's guest if it is
+running in the current tab and clears its persistent disk. A guest in another
+tab must close before deletion can proceed.
 Clearing site data removes guest state. Browser quota/eviction and abrupt shutdown
 still apply; disk persistence does not preserve running processes across reload.
 
@@ -97,26 +129,42 @@ on the mount are session-local metadata; they do not change host permissions and
 reset after reload. OPFS file moves use native `move()` where supported; other
 moves use copy/remove and are not atomic. File handles may become unavailable if
 another actor deletes their underlying entry. Workloads requiring full POSIX
-semantics should use `/home/user` on the guest disk; those files are not yet exposed
-in the editor. In particular, ordinary npm installs may need links that the shared
-directory cannot provide. Global packages on the guest disk can use native links.
+semantics should use `/home/user` on the guest disk; those files are outside the
+editor. Global packages on the guest disk can use native links.
+
+When a project has `/workspace/package.json`, Syntaxis mounts a directory from
+that project's Linux disk at `/workspace/node_modules`. Run the initial install
+from the browser Terminal, even if the project already has dependencies on the
+device. This lets npm create executable links and choose native packages for
+Alpine Linux on ARM64. The device's installed dependencies stay on the device.
+
+```sh
+cd /workspace
+npm install
+npm run dev -- --host 127.0.0.1
+```
+
+The Linux installation persists across reloads. Syntaxis restores the mount the
+next time the guest opens. If you first create the root `package.json` in an
+already open terminal, run `syntaxis-node-deps` before installing. The mount
+covers root `node_modules` only. Layouts that need symlinks elsewhere in the
+project require a POSIX filesystem, such as the self-hosted runtime.
+
+Registry downloads need guest networking. The browser Terminal sets npm's
+default to four sockets per origin to match the bundled relay's capacity.
+In **Preview → Settings**, save the start command and guest port, then select
+**Start**. Use **Connect** for a server you already started in Terminal.
+The `serve-browser` launcher configures the local preview host. See
+[Linux server preview](../apps/browser/README.md#linux-server-preview) for live
+servers and serving a build directory.
 
 ## AI and language servers
 
-Run `pi` in the browser terminal to start the real Pi coding agent in
-`/workspace`. On first use, the terminal installs the repository's pinned
-Pi package and Node.js if needed from the app's toolchain assets. The command
-forwards its arguments and uses Pi's native terminal interface. Run `pi --version`
-to check the installation or `syntaxis-install pi` to install ahead of time.
-Pi and its own settings, credentials and sessions persist on the guest disk.
-Set up providers inside Pi. Provider requests require guest networking, and
-OAuth support depends on the provider's login flow reaching the guest.
-Scripts and tools running as the guest user can access the CLI's saved credentials.
-
-Pi's browser libraries and in-memory provider keys remain separate from Linux.
-Its `bash` tool uses the same guest, with a new shell per invocation, a 120-second
-execution timeout and 2 MiB per output stream. The built-in chat keeps its own
-sessions and sends its provider keys directly from the browser to the provider.
+Open **AI** to chat with guest Pi, or run `pi` in the browser terminal. Pi runs in the same
+Linux workspace as the editor and uses the bundled Node.js and Pi toolchains.
+Use **AI → Settings → Provider accounts** to connect providers from the shared UI.
+See [Browser AI](browser-ai.md) for subscription login, session persistence, and
+guest credentials.
 
 Install language-server executables on the guest PATH, then retry the editor's
 language service. Supported definitions reuse the shared editor catalog. JSON-RPC
@@ -128,9 +176,12 @@ The Git toolbar continues to use isomorphic-git and its own browser credentials;
 native Git can operate on the same `.git` directory from a terminal. Guest changes
 invalidate toolbar caches. Vercel's [GitHub relay](../apps/browser/README.md#github-relay)
 handles the toolbar's GitHub traffic. Guest commands such as `git clone` and
-`apk add` use the deployment or user-configured Wisp relay. The Preview panel
-renders sandboxed static HTML. Use the [server app's preview gateway](deployment.md#application-previews)
-for HTTP and WebSocket access to running dev servers.
+`apk add` use the development, deployment, or user-configured Wisp relay.
+With an [isolated preview origin](../apps/browser/README.md#linux-server-preview),
+**Preview** connects to a guest HTTP server through vsock, with guest networking
+disabled or enabled. The page stays connected when switching modules within the
+workspace. The [server app's preview gateway](deployment.md#application-previews)
+also supports WebSockets, HMR, and shared links.
 
 ## Hosting and maintenance
 

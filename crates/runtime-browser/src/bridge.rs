@@ -5,7 +5,6 @@ use serde::Deserialize;
 const ARCHIVE_SCRIPT: Asset = asset!("/assets/browser-archive.bundle.js");
 const GIT_SCRIPT: Asset = asset!("/assets/browser-git.bundle.js");
 const TERMINAL_SCRIPT: Asset = asset!("/assets/browser-terminal.bundle.js");
-const AI_SCRIPT: Asset = asset!("/assets/browser-ai.bundle.js");
 const UNKERNEL_ASSETS: Asset = asset!("/assets/browser-unkernel-sdk", AssetOptions::folder());
 const BRIDGE_VERSION: u32 = 1;
 
@@ -14,7 +13,6 @@ pub(super) enum BrowserBridge {
     Archive,
     Git,
     Kernel,
-    Ai,
 }
 
 impl BrowserBridge {
@@ -23,7 +21,6 @@ impl BrowserBridge {
             Self::Archive => "SyntaxisBrowserArchive",
             Self::Git => "SyntaxisBrowserGit",
             Self::Kernel => "SyntaxisBrowserKernel",
-            Self::Ai => "SyntaxisBrowserAi",
         }
     }
 
@@ -32,7 +29,6 @@ impl BrowserBridge {
             Self::Archive => ARCHIVE_SCRIPT,
             Self::Git => GIT_SCRIPT,
             Self::Kernel => TERMINAL_SCRIPT,
-            Self::Ai => AI_SCRIPT,
         }
     }
 }

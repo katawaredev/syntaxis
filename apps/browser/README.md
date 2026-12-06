@@ -6,20 +6,21 @@ folder in a browser that supports the File System Access picker.
 
 ## Try it
 
-1. Open [syntaxis.kataware.dev](https://syntaxis.kataware.dev) and choose
-   **Browser workspace**. The file editor needs no account, server setup, or API key.
+1. Open [syntaxis.kataware.dev](https://syntaxis.kataware.dev), choose
+   **New Project**, and create an **Empty** project in browser storage.
+   The file editor needs no account, server setup, or API key.
 2. In **Files**, use the explorer's **New file** button to create an HTML file.
-   Open it, enter `<h1>Hello from Syntaxis</h1>`, save, and switch to **Preview**.
+   Open it, enter `<h1>Hello from Syntaxis</h1>`, and select **Show HTML preview**.
 3. In **Terminal**, choose **New terminal**, name it, and select **Create terminal**.
    The first session loads an Alpine Linux image and starts in `/workspace`.
    Run `git --version` or try
    `python3 -c 'print(6 * 7)'` to install and run Python from the app's bundled packages.
 
 The Linux terminal needs a browser with JSPI support and a cross-origin-isolated
-page. Use a current Chromium build for the terminal walkthrough. **Preview**
-renders static HTML and local assets with scripts and network requests blocked.
-For HTTP and WebSocket previews of a running dev server, use the
-[self-hosted app](../../docs/deployment.md#application-previews).
+page. Use a current Chromium build for the terminal walkthrough. In Files, open
+an HTML file and select **Show HTML preview** to render the current buffer in a
+sandbox. Configure an [isolated preview origin](#linux-server-preview) to connect
+Preview to an HTTP server running in the browser's Linux guest.
 
 Compare the apps in the [runtime guide](../../docs/runtimes.md), or read about
 [Linux execution](../../docs/browser-unkernel.md) and [Browser AI](../../docs/browser-ai.md).
@@ -40,10 +41,9 @@ Compare the apps in the [runtime guide](../../docs/runtimes.md), or read about
   links, symlinks, and durable POSIX permissions. For workloads that need those,
   use the guest disk. Install language servers in the guest to connect them to
   the editor. See the [unkernel guide](../../docs/browser-unkernel.md).
-- **AI.** The AI panel sends your API key directly to your configured provider,
-  which must permit browser requests. Panel keys and chats reset on reload.
-  The optional Pi CLI in Terminal uses its own credentials and keeps its
-  sessions on the guest disk. See [Browser AI](../../docs/browser-ai.md).
+- **AI.** The AI panel uses the shared chat interface with native Pi in the Linux guest. Pi
+  manages its own provider login, and saves sessions on the guest disk.
+  See [Browser AI](../../docs/browser-ai.md).
 
 For coverage and device checks, see [browser acceptance](../../docs/testing.md#browser-acceptance).
 
@@ -56,6 +56,10 @@ just serve-browser
 ```
 
 Install the pinned tools first if needed. See [development setup](../../docs/development.md#setup).
+The launcher starts a local Wisp relay for the Linux terminal and project
+starters. Open the app on loopback to use it automatically. The relay stops
+with the dev server and uses the same HTTPS destination allowlist as the hosted
+demo. A custom relay in **Settings → Wisp relay** still takes precedence.
 
 ## Build static files
 
@@ -69,6 +73,70 @@ The static deployment output is generated under
 Other static hosts must send COOP `same-origin` and COEP `require-corp` to enable
 the Linux worker. `just serve-browser` and the included Vercel configuration supply
 these headers. JSPI support is also required; unsupported browsers show an explicit error.
+
+## Linux server preview
+
+`just serve-browser` starts an isolated preview host on loopback. In **Preview →
+Settings**, enter a start command, an optional stop command, and the guest port.
+Select **Save settings**, then **Start**. Preview starts the command in the
+workspace's Linux guest and gives the server up to 30 seconds to open its port.
+**Stop** is available while Preview waits. It closes the
+program started by Preview and then runs the optional stop command. Settings
+are saved per workspace in browser storage.
+
+The guest preview bridge connects to IPv4 loopback. A command can keep running
+while Preview waits for the server. If the connection fails, Preview shows the
+address it tried and recent start command output when available. Check the address
+and port in that output or in Terminal. For Vite, use this as the start command:
+
+```sh
+npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
+```
+
+Set **Port** to `5173` for that command. For a server you started in Terminal,
+enter its port and choose **Connect**. The browser guest keeps its own Linux
+dependencies, so run the initial `npm install` in Syntaxis Terminal. The page stays
+connected when switching modules within the workspace. Use **Reload preview**
+from the connection menu after edits. Linux preview carries HTTP. WebSocket-based
+hot reload is unavailable. See
+[guest dependency storage](../../docs/browser-unkernel.md#files-and-persistence).
+
+To view built output, run your project's preview command or serve any directory
+from the guest. For example, after building a static site:
+
+```sh
+python3 -m http.server 8000 --bind 127.0.0.1 --directory path/to/output
+```
+
+Connect to port `8000` in Preview. For a built SPA that needs route fallback,
+use its framework's preview server, such as `npm run preview -- --host 127.0.0.1`
+in a Vite project with a `preview` script.
+
+### Custom preview host
+
+Set `SYNTAXIS_BROWSER_PREVIEW_ORIGIN` to use an existing preview host with
+`just serve-browser`. To run the preview host manually, use
+`node scripts/serve-browser-preview.mjs` and use `http://127.0.0.1:4175` as the
+override when the editor uses a different local origin.
+
+For a hosted browser build, publish [the preview host files](preview-host) from
+a dedicated HTTPS origin, such as `https://preview.example.com` beside
+`https://ide.example.com`. Use a dedicated hostname that shares no domain-wide
+cookies with the browser app. The directory has its own Vercel config and can be
+deployed as a separate static project. Set
+`SYNTAXIS_BROWSER_PREVIEW_ORIGIN=https://preview.example.com` when building the
+browser app. Add that exact origin to the **browser app's** CSP `frame-src` if
+the host uses a frame allowlist. On other static hosts, serve the preview files
+with the headers from [the preview host config](preview-host/vercel.json) and
+return 404 for unhandled paths.
+
+Preview forwards HTTP requests inside the browser over Unkernel's vsock. The
+preview host serves the bootstrap and service worker. It does not receive guest
+HTTP traffic. The preview frame runs on the separate origin and the connection is
+limited to the selected guest port. Reconnect after restarting the guest or when
+the preview worker loses its connection. WebSockets, automatic hot reload,
+browser cookies over the bridge, and shared preview links require the
+[self-hosted app](../../docs/deployment.md#application-previews).
 
 ## Deploy on Vercel
 
@@ -105,7 +173,7 @@ development and ordinary static builds use direct HTTPS with CORS or a trusted
 proxy. Vercel's [function request body limit](https://vercel.com/docs/functions/limitations#request-body-size)
 applies to pushes through the relay. Large pushes can use a configured proxy
 with a higher limit or native Git. The Linux terminal's networking uses the
-workspace's separately configured [Wisp relay](../../docs/browser-unkernel.md#getting-started).
+[Wisp relay](../../docs/browser-unkernel.md#getting-started) chosen for the guest.
 
 ### Optional terminal demo relay
 
@@ -119,8 +187,9 @@ On Render, set `WISP_ALLOWED_ORIGINS` to the exact browser site origin, such as
 serve multiple browser origins. After Render deploys, set
 `WISP_SERVICE_URL=wss://<service>.onrender.com/wisp/` in the browser project's
 Vercel **Production** environment and redeploy. The Linux guest uses the demo
-automatically when a visitor leaves the relay field blank. A saved custom Wisp
-URL takes precedence.
+automatically when a visitor leaves the relay field blank. A bare deployment URL
+uses the relay's `/wisp/` path. A saved custom Wisp URL takes precedence and keeps
+its exact path.
 
 The endpoint comes from the deployment environment. Other deployments get
 guest networking by configuring their own relay. Your relay rejects WebSocket
@@ -131,7 +200,8 @@ static host, run
 to the deployed HTML head.
 
 The demo uses public HTTPS destinations on an allowlist covering GitHub,
-common package registries, and the supported public API-key providers.
+common package registries, the shadcn registry, and
+[reviewed Pi provider hosts](../../services/wisp/provider-hosts.mjs).
 It shares a 16-connection limit. Render can suspend the Free service under
 heavy outbound traffic, and a sleeping instance may take about a minute to
 wake. Visitors can save another relay to use different destinations or avoid

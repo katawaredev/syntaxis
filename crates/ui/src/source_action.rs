@@ -36,16 +36,19 @@ pub fn WorkspaceSourceFileAction(
     title: String,
     description: String,
     accept: String,
+    input_id: String,
     #[props(default = false)] disabled: bool,
     on_select: EventHandler<Vec<dioxus::html::FileData>>,
 ) -> Element {
     rsx! {
         label {
             class: if disabled { "relative grid min-w-0 cursor-not-allowed grid-cols-[auto_minmax(0,1fr)] items-center gap-3 overflow-hidden rounded-xl border border-border bg-card p-4 text-left opacity-50 shadow-sm max-[420px]:p-3.5" } else { "relative grid min-w-0 cursor-pointer grid-cols-[auto_minmax(0,1fr)] items-center gap-3 overflow-hidden rounded-xl border border-border bg-card p-4 text-left shadow-sm transition-colors hover:border-primary/60 hover:bg-accent/80 focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/35 max-[420px]:p-3.5" },
-            aria_label: title.clone(),
+            r#for: input_id.clone(),
             input {
+                id: input_id,
                 class: "absolute inset-0 z-10 cursor-pointer opacity-0",
                 r#type: "file",
+                aria_label: title.clone(),
                 name: "workspace-archive",
                 accept,
                 disabled,

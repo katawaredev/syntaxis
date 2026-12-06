@@ -11,6 +11,7 @@ mod connection;
 mod dialogs;
 mod mobile;
 mod network;
+pub use network::TerminalNetworkDialog;
 
 use crate::TerminalPorts;
 use connection::{TerminalConnectionOptions, TerminalConnectionState, use_terminal_connection};
@@ -50,6 +51,7 @@ pub fn TerminalView(
                 initial_command: None,
                 initializer_label: None,
                 on_initializer_finished: None,
+                reuse_running: false,
                 embedded: false,
                 on_navigate: Some(on_navigate),
                 on_view_session: Some(on_view_session),
@@ -82,14 +84,26 @@ pub fn ProjectInitializerTerminal(
     label: String,
     on_finished: EventHandler<bool>,
 ) -> Element {
+    rsx! { EmbeddedCommandTerminal { workspace, command, label, on_finished: Some(on_finished) } }
+}
+
+#[component]
+pub fn EmbeddedCommandTerminal(
+    workspace: WorkspaceRecord,
+    command: String,
+    label: String,
+    #[props(default)] on_finished: Option<EventHandler<bool>>,
+    #[props(default)] reuse_running: bool,
+) -> Element {
     rsx! {
         RemoteTerminal {
-            key: "project-initializer-{workspace.id.0}",
+            key: "embedded-terminal-{workspace.id.0}",
             workspace,
             requested_session_id: None,
             initial_command: Some(command),
             initializer_label: Some(label),
-            on_initializer_finished: Some(on_finished),
+            on_initializer_finished: on_finished,
+            reuse_running,
             embedded: true,
             on_navigate: None,
             on_view_session: None,
@@ -105,6 +119,7 @@ fn RemoteTerminal(
     initial_command: Option<String>,
     initializer_label: Option<String>,
     on_initializer_finished: Option<EventHandler<bool>>,
+    reuse_running: bool,
     embedded: bool,
     on_navigate: Option<EventHandler<NavigationIntent>>,
     on_view_session: Option<EventHandler<Option<String>>>,
@@ -129,32 +144,14 @@ fn RemoteTerminal(
     let mut new_name_server_error = use_signal(|| None::<String>);
     let mut creating_session = use_signal(|| false);
     let mut run_commands = use_signal(Vec::<RunCommand>::new);
-    let mut commands_loading = use_signal(|| true);
+    let mut commands_loading = use_signal(|| false);
+    let mut commands_error = use_signal(|| None::<String>);
     let mut add_command_dialog = use_signal(|| false);
     let mut command_label = use_signal(String::new);
     let mut command_text = use_signal(String::new);
     let mut command_error = use_signal(|| None::<String>);
     let mut saving_command = use_signal(|| false);
     let mut mobile_ctrl = use_signal(|| false);
-    use_effect({
-        let workspace = workspace.clone();
-        let commands = ports.commands().cloned();
-        move || {
-            let workspace = workspace.clone();
-            let commands = commands.clone();
-            spawn(async move {
-                let Some(commands) = commands else {
-                    commands_loading.set(false);
-                    return;
-                };
-                match commands.list(&workspace).await {
-                    Ok(commands) => run_commands.set(commands),
-                    Err(error) => toast.set(Some(error.message)),
-                }
-                commands_loading.set(false);
-            });
-        }
-    });
     use_effect(move || {
         if let Some(on_view_session) = on_view_session {
             on_view_session.call(active().map(|session_id| session_id.0));
@@ -212,6 +209,7 @@ fn RemoteTerminal(
             requested_session_id: requested_session_id.clone(),
             initializer_label: initializer_label.clone(),
             on_initializer_finished,
+            reuse_running,
             embedded,
         },
         &TerminalConnectionState {
@@ -318,19 +316,27 @@ fn RemoteTerminal(
         client.send(ClientMessage::Create {
             name,
             size: TerminalSize::DEFAULT,
+            command: None,
         });
     });
     let run_project_command = EventHandler::new({
         let selected = selected.clone();
+        let direct_start = ports.direct_start();
         move |command: RunCommand| {
             if pending_command.read().is_some() || !connection_ready {
                 return;
             }
-            let mut data = command.command.clone().into_bytes();
-            data.push(b'\n');
-            if let Some(session) = selected.as_ref().filter(|session| {
+            if direct_start {
+                client.send(ClientMessage::Create {
+                    name: Some(command.label),
+                    size: TerminalSize::DEFAULT,
+                    command: Some(command.command),
+                });
+            } else if let Some(session) = selected.as_ref().filter(|session| {
                 matches!(session.lifecycle, Lifecycle::Starting | Lifecycle::Running)
             }) {
+                let mut data = command.command.into_bytes();
+                data.push(b'\n');
                 client.send(ClientMessage::Write {
                     session_id: session.id.clone(),
                     data,
@@ -340,6 +346,7 @@ fn RemoteTerminal(
                 client.send(ClientMessage::Create {
                     name: Some(command.label),
                     size: TerminalSize::DEFAULT,
+                    command: None,
                 });
             }
             quick_menu.set(false);
@@ -392,32 +399,41 @@ fn RemoteTerminal(
             });
         }
     });
-    let refresh_commands = EventHandler::new({
+    let load_commands = EventHandler::new({
         let workspace = workspace.clone();
         let commands_port = commands_port.clone();
-        move |()| {
-            if commands_loading() {
+        move |refresh: bool| {
+            let Some(commands_port) = commands_port.clone() else {
+                return;
+            };
+            if *commands_loading.peek() {
                 return;
             }
             commands_loading.set(true);
-            quick_menu.set(false);
+            commands_error.set(None);
             let workspace = workspace.clone();
-            let commands_port = commands_port.clone();
             spawn(async move {
-                let Some(commands_port) = commands_port else {
-                    toast.set(Some("Project commands are unavailable.".into()));
-                    commands_loading.set(false);
-                    return;
+                let result = if refresh {
+                    commands_port.refresh(&workspace).await
+                } else {
+                    commands_port.list(&workspace).await
                 };
-                match commands_port.refresh(&workspace).await {
+                match result {
                     Ok(commands) => {
                         run_commands.set(commands);
-                        toast.set(Some("Project commands refreshed.".into()));
                     }
-                    Err(error) => toast.set(Some(error.message)),
+                    Err(error) => {
+                        run_commands.set(Vec::new());
+                        commands_error.set(Some(error.message));
+                    }
                 }
                 commands_loading.set(false);
             });
+        }
+    });
+    use_effect(move || {
+        if quick_menu() {
+            load_commands.call(false);
         }
     });
     let send_terminal_input = EventHandler::new(move |data: Vec<u8>| {
@@ -498,19 +514,18 @@ fn RemoteTerminal(
                         disabled: !connection_ready,
                         onclick: move |_| open_new_terminal_dialog.call(()),
                     }
-                    if !embedded && ports.network().is_some() {
-                        network::TerminalNetworkControl {}
-                    }
                     RunCommandMenu {
                         commands: run_commands(),
                         open: quick_menu,
                         loading: commands_loading(),
+                        load_error: commands_error(),
                         disabled: !connection_ready || pending_command.read().is_some(),
+                        disabled_reason: (!connection_ready).then(|| "Connect to the terminal to run a command.".into()),
                         show_add: command_mutations.is_some(),
                         allow_delete: command_mutations.is_some(),
                         on_run: move |command| run_project_command.call(command),
                         on_add: move |()| open_add_command_dialog.call(()),
-                        on_refresh: move |()| refresh_commands.call(()),
+                        on_refresh: move |()| load_commands.call(true),
                         on_delete: {
                             let workspace = workspace.clone();
                             let command_mutations = command_mutations.clone();
@@ -571,6 +586,7 @@ fn RemoteTerminal(
                                         client.send(ClientMessage::Create {
                                             name: Some(session.name.clone()),
                                             size: session.size,
+                                            command: None,
                                         });
                                     }
                                 }
@@ -644,7 +660,7 @@ fn RemoteTerminal(
                     ConnectionState::Ready if selected.is_none() && embedded => rsx! {
                         div { class: "absolute inset-0 flex flex-col items-center justify-center gap-2 bg-card text-muted-foreground",
                             span { class: "size-5 animate-spin rounded-full border-2 border-border border-t-primary" }
-                            "Starting project terminal…"
+                            "Starting terminal…"
                         }
                     },
                     ConnectionState::Ready if selected.is_none() => rsx! {

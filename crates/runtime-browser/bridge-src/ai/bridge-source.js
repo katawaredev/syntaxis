@@ -315,7 +315,7 @@ const toolDefinitions = [
   ],
   [
     "bash",
-    "Run a Linux shell command in the local unkernel guest. Commands start in /workspace, a live mount shared with the editor and Git. Installed packages and guest disk files persist; each call uses a new shell. The execution limit is 120 seconds and output is bounded. Cancellation retains completed writes. Networking is off unless .syntaxis/unkernel.json explicitly configures a trusted Wisp relay; do not enable or change networking without the user's request. Browser directory mounts cannot represent symlinks or hard links and have session-local permission bits; use /home/user on the guest disk for tools needing full POSIX filesystems, noting that guest-only files are not exposed in the editor. Provider credentials are not present in guest environment variables or files.",
+    "Run a Linux shell command in the local unkernel guest. Commands start in /workspace, a live mount shared with the editor and Git. Installed packages and guest disk files persist; each call uses a new shell. The execution limit is 120 seconds and output is bounded. Cancellation retains completed writes. Guest networking uses the app's default or configured Wisp relay when available. Do not change network settings without the user's request. Browser directory mounts cannot represent symlinks or hard links and have session-local permission bits; use /home/user on the guest disk for tools needing full POSIX filesystems, noting that guest-only files are not exposed in the editor. Provider credentials are not present in guest environment variables or files.",
     obj({ command: str() }),
   ],
 ];

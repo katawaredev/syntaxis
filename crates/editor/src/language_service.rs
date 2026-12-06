@@ -40,16 +40,6 @@ const LANGUAGE_SERVERS: &[LanguageServerDefinition] = &[
         supplementary: false,
     },
     LanguageServerDefinition {
-        id: "deno",
-        label: "Deno",
-        language_ids: &["javascript", "typescript", "tsx"],
-        mise_tools: &["deno@latest"],
-        executable: "deno",
-        arguments: &["lsp"],
-        project_local: None,
-        supplementary: false,
-    },
-    LanguageServerDefinition {
         id: "typescript",
         label: "TypeScript",
         language_ids: &["javascript", "typescript", "tsx"],
@@ -235,16 +225,9 @@ pub fn language_servers_for_language(
     technologies: &[WorkspaceTechnology],
 ) -> Vec<&'static LanguageServerDefinition> {
     let mut servers = Vec::with_capacity(2);
-    if matches!(language_id, "javascript" | "typescript" | "tsx")
-        && technologies.contains(&WorkspaceTechnology::Deno)
-    {
-        if let Some(server) = language_server_by_id("deno") {
-            servers.push(server);
-        }
-    } else if let Some(server) = LANGUAGE_SERVERS
+    if let Some(server) = LANGUAGE_SERVERS
         .iter()
-        .filter(|server| server.id != "deno" && !server.supplementary)
-        .find(|server| server.language_ids.contains(&language_id))
+        .find(|server| !server.supplementary && server.language_ids.contains(&language_id))
     {
         servers.push(server);
     }
@@ -289,14 +272,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn deno_projects_prefer_the_builtin_language_server() {
-        assert_eq!(
-            language_servers_for_language("typescript", &[WorkspaceTechnology::Deno])
-                .iter()
-                .map(|server| server.id)
-                .collect::<Vec<_>>(),
-            vec!["deno"]
-        );
+    fn typescript_files_use_the_typescript_language_server() {
         assert_eq!(
             language_servers_for_language("typescript", &[])
                 .iter()
@@ -320,16 +296,6 @@ mod tests {
                 .map(|server| server.id)
                 .collect::<Vec<_>>(),
             vec!["typescript", "tailwindcss"]
-        );
-        assert_eq!(
-            language_servers_for_language(
-                "typescript",
-                &[WorkspaceTechnology::Deno, WorkspaceTechnology::Tailwind],
-            )
-            .iter()
-            .map(|server| server.id)
-            .collect::<Vec<_>>(),
-            vec!["deno", "tailwindcss"]
         );
     }
 

@@ -39,6 +39,7 @@ impl AiProviderAuthPort for BrowserAiAdapter {
                     methods: vec![AiProviderAuthMethod {
                         kind: AiProviderAuthKind::ApiKey,
                         label: "API key".into(),
+                        unavailable_reason: None,
                     }],
                 }
             })

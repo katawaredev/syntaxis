@@ -354,6 +354,8 @@ pub enum AiProviderAuthKind {
 pub struct AiProviderAuthMethod {
     pub kind: AiProviderAuthKind,
     pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

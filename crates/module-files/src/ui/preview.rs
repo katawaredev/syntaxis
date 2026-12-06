@@ -138,6 +138,24 @@ pub(super) fn MarkdownPreview(source: String) -> Element {
 }
 
 #[component]
+pub(super) fn HtmlPreview(source: String) -> Element {
+    // srcdoc inherits the application's base URL; deny network requests so
+    // relative URLs cannot accidentally target the application or its APIs.
+    let document = format!(
+        "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; base-uri 'none'; form-action 'none'\">{source}"
+    );
+    rsx! {
+        iframe {
+            class: "size-full min-h-full border-0 bg-white",
+            title: "HTML preview",
+            "sandbox": "",
+            referrerpolicy: "no-referrer",
+            "srcdoc": document,
+        }
+    }
+}
+
+#[component]
 pub(super) fn CsvPreview(source: String, path: String) -> Element {
     let table = parse_csv(&source);
     rsx! {
@@ -372,6 +390,11 @@ pub(super) fn UnsupportedPreview(
 
 pub(super) fn is_markdown(path: &str) -> bool {
     path.to_ascii_lowercase().ends_with(".md") || path.to_ascii_lowercase().ends_with(".markdown")
+}
+pub(super) fn is_html(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, extension)| {
+        matches!(extension.to_ascii_lowercase().as_str(), "html" | "htm")
+    })
 }
 pub(super) fn is_svg(path: &str) -> bool {
     path.to_ascii_lowercase().ends_with(".svg")

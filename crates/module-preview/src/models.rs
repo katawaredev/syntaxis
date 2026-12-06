@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use syntaxis_workspace::RelativePath;
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct PreviewConfig {
@@ -18,7 +17,6 @@ pub struct PreviewConfig {
 pub enum PreviewTarget {
     Loopback { port: u16 },
     Url { url: String },
-    StaticDocument { path: RelativePath },
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -35,18 +33,15 @@ pub struct PreviewLease {
     pub url: String,
     #[serde(default)]
     pub lifecycle: PreviewLifecycle,
-    #[serde(default)]
-    pub dependencies: Vec<RelativePath>,
 }
 
 impl PreviewLease {
     #[must_use]
-    pub fn ephemeral(id: String, url: String, dependencies: Vec<RelativePath>) -> Self {
+    pub fn ephemeral(id: String, url: String) -> Self {
         Self {
             id,
             url,
             lifecycle: PreviewLifecycle::Ephemeral,
-            dependencies,
         }
     }
 
@@ -56,7 +51,6 @@ impl PreviewLease {
             id,
             url,
             lifecycle: PreviewLifecycle::Persistent,
-            dependencies: Vec::new(),
         }
     }
 }

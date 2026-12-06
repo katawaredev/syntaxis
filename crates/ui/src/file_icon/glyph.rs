@@ -32,7 +32,6 @@ fn special_filename_glyph(name: &str) -> Option<FileIconGlyph> {
         "pnpm-lock.yaml" | "pnpm-workspace.yaml" | ".pnpmfile.cjs" => FileIconGlyph::Pnpm,
         "yarn.lock" | ".yarnrc" | ".yarnrc.yml" => FileIconGlyph::Yarn,
         "bun.lock" | "bun.lockb" | "bunfig.toml" => FileIconGlyph::Bun,
-        "deno.json" | "deno.jsonc" | "deno.lock" => FileIconGlyph::Deno,
         "biome.json" | "biome.jsonc" => FileIconGlyph::Biome,
         ".eslintrc" | ".eslintignore" => FileIconGlyph::Eslint,
         ".prettierrc" | ".prettierignore" => FileIconGlyph::Prettier,

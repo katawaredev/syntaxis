@@ -5,12 +5,14 @@
 )]
 
 use crate::{
-    PreviewCandidate, PreviewConfig, PreviewLease, PreviewPorts, PreviewShare, PreviewTarget,
+    PreviewCandidate, PreviewConfig, PreviewLease, PreviewLifecycle, PreviewPorts, PreviewShare,
+    PreviewTarget,
+    toolbar::{PRIMARY_ACTION_CLASS, PreviewActionLabel, PreviewPortField, PreviewSettingsAction},
 };
-use dioxus::prelude::*;
+use dioxus::{dioxus_core::spawn_forever, prelude::*};
 use dioxus_primitives::dropdown_menu::DropdownMenuItem;
 use syntaxis_module_files::FilesPorts;
-use syntaxis_ui::prelude::{AppIcon, ComboButton, Icon, InteractivePopover, Toast, Tone};
+use syntaxis_ui::prelude::{AppIcon, Button, ButtonKind, ComboButton, Icon, Toast, Tone};
 use syntaxis_workspace::WorkspaceRecord;
 #[derive(Clone, Copy)]
 struct PreviewConnectionState {
@@ -18,7 +20,13 @@ struct PreviewConnectionState {
     share: Signal<Option<PreviewShare>>,
     toast: Signal<Option<(String, Tone)>>,
     connecting: Signal<bool>,
+    attempt: Signal<u64>,
+    failure: Signal<Option<String>>,
     reload_key: Signal<u64>,
+}
+enum PreviewConnection {
+    Open(PreviewTarget),
+    Reload(PreviewLease),
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum PreviewAction {
@@ -43,6 +51,7 @@ pub(crate) fn PreviewLoading() -> Element {
 #[component]
 pub(crate) fn ProcessPreviewView(workspace: WorkspaceRecord) -> Element {
     let ports = use_context::<PreviewPorts>();
+    let guest = ports.guest_loopback();
     let clipboard = use_context::<FilesPorts>();
     let preview = ports
         .preview()
@@ -111,7 +120,9 @@ pub(crate) fn ProcessPreviewView(workspace: WorkspaceRecord) -> Element {
     let mut process_running = use_signal(|| false);
     let mut process_busy = use_signal(|| false);
     let mut toast = use_signal(|| None::<(String, Tone)>);
-    let connecting = use_signal(|| false);
+    let mut connecting = use_signal(|| false);
+    let mut connection_attempt = use_signal(|| 0_u64);
+    let mut connection_failure = use_signal(|| None::<String>);
     let mut frame_loading = use_signal(|| false);
     let mut reload_key = use_signal(|| 0_u64);
     let connection_state = PreviewConnectionState {
@@ -119,8 +130,19 @@ pub(crate) fn ProcessPreviewView(workspace: WorkspaceRecord) -> Element {
         share,
         toast,
         connecting,
+        attempt: connection_attempt,
+        failure: connection_failure,
         reload_key,
     };
+    let drop_preview = preview.clone();
+    let drop_workspace = workspace.clone();
+    use_drop(move || {
+        if guest && let Some(active) = lease.peek().clone() {
+            spawn_forever(async move {
+                let _ = drop_preview.close(&drop_workspace, active).await;
+            });
+        }
+    });
     let detected = candidates().and_then(Result::ok).unwrap_or_default();
     let detected_commands = commands().and_then(Result::ok).unwrap_or_default();
     let (suggested_start_command, suggested_stop_command) =
@@ -139,15 +161,19 @@ pub(crate) fn ProcessPreviewView(workspace: WorkspaceRecord) -> Element {
         port().trim().is_empty()
     };
     let primary_action = default_preview_action(process_running(), &start_command());
+    let connecting_blocks_action = connecting() && !(guest && process_running());
     let controls_disabled = initializing
-        || connecting()
+        || connecting_blocks_action
         || process_busy()
         || (primary_action == PreviewAction::Connect && target_missing);
-    let start_disabled =
-        process_busy() || (!process_running() && start_command().trim().is_empty());
+    let start_disabled = initializing
+        || sharing()
+        || connecting_blocks_action
+        || process_busy()
+        || (!process_running() && start_command().trim().is_empty());
     let (primary_label, primary_title, primary_icon) = if initializing {
         ("Preparing…", "Preparing preview controls", AppIcon::Refresh)
-    } else if connecting() {
+    } else if connecting_blocks_action {
         ("Connecting…", "Connecting to preview", AppIcon::Refresh)
     } else if process_busy() {
         (
@@ -196,9 +222,6 @@ pub(crate) fn ProcessPreviewView(workspace: WorkspaceRecord) -> Element {
                     }) => {
                         url_target.set(true);
                         url.set(configured_url);
-                    }
-                    Some(PreviewTarget::StaticDocument { .. }) => {
-                        port.set("5173".into());
                     }
                     None => port.set("5173".into()),
                 }
@@ -265,10 +288,31 @@ pub(crate) fn ProcessPreviewView(workspace: WorkspaceRecord) -> Element {
             Err(problem) => set_preview_error(toast, problem.to_string()),
         }
     });
+    let monitor_workspace = workspace.clone();
+    let monitor_process = process.clone();
+    use_resource(move || {
+        let monitoring = guest && process_running() && !process_busy();
+        let workspace = monitor_workspace.clone();
+        let process = monitor_process.clone();
+        async move {
+            if !monitoring {
+                return;
+            }
+            loop {
+                dioxus_sdk_time::sleep(std::time::Duration::from_secs(2)).await;
+                if let Ok(status) = process.status(&workspace).await
+                    && !status.running
+                {
+                    process_running.set(false);
+                    break;
+                }
+            }
+        }
+    });
     let connect_workspace = workspace.clone();
     let connect_preview = preview.clone();
     let connect = move || {
-        if restoring || connecting() {
+        if restoring || connecting() || process_busy() {
             return;
         }
         let target = match selected_preview_target(url_target(), &port(), &url()) {
@@ -281,14 +325,30 @@ pub(crate) fn ProcessPreviewView(workspace: WorkspaceRecord) -> Element {
         connect_preview_target(
             connect_workspace.clone(),
             connect_preview.clone(),
-            target,
+            PreviewConnection::Open(target),
             connection_state,
         );
+    };
+    let reload_workspace = workspace.clone();
+    let reload_preview = preview.clone();
+    let reload = move || {
+        if !connecting()
+            && !process_busy()
+            && let Some(active) = lease()
+        {
+            connect_preview_target(
+                reload_workspace.clone(),
+                reload_preview.clone(),
+                PreviewConnection::Reload(active),
+                connection_state,
+            );
+        }
     };
     let auto_workspace = workspace.clone();
     let auto_preview = preview.clone();
     use_effect(move || {
-        if auto_connect_applied()
+        if guest
+            || auto_connect_applied()
             || !config_applied()
             || !session_applied()
             || restoring
@@ -309,7 +369,7 @@ pub(crate) fn ProcessPreviewView(workspace: WorkspaceRecord) -> Element {
         connect_preview_target(
             auto_workspace.clone(),
             auto_preview.clone(),
-            target,
+            PreviewConnection::Open(target),
             connection_state,
         );
     });
@@ -361,6 +421,7 @@ pub(crate) fn ProcessPreviewView(workspace: WorkspaceRecord) -> Element {
     };
     let manage_workspace = workspace.clone();
     let manage_process = process.clone();
+    let manage_preview = preview.clone();
     let toggle_process = move || {
         if process_busy() {
             return;
@@ -370,13 +431,31 @@ pub(crate) fn ProcessPreviewView(workspace: WorkspaceRecord) -> Element {
             set_preview_error(toast, "Enter a start command for this preview.");
             return;
         }
+        let stopping = process_running();
+        let guest_target = if guest && !stopping {
+            match selected_preview_target(false, &port(), "") {
+                Ok(target) => Some(target),
+                Err(message) => {
+                    settings_open.set(true);
+                    set_preview_error(toast, message);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         process_busy.set(true);
+        if guest && stopping && connecting() {
+            *connection_attempt.write() += 1;
+            connecting.set(false);
+        }
         toast.set(None);
+        connection_failure.set(None);
         let workspace = manage_workspace.clone();
         let process = manage_process.clone();
+        let preview = manage_preview.clone();
         let start = start_command().trim().to_owned();
         let stop = stop_command().trim().to_owned();
-        let stopping = process_running();
         spawn(async move {
             let status_workspace = workspace.clone();
             let result = if stopping {
@@ -387,7 +466,14 @@ pub(crate) fn ProcessPreviewView(workspace: WorkspaceRecord) -> Element {
             match result {
                 Ok(status) => {
                     process_running.set(status.running);
-                    if status.running {
+                    if let Some(target) = guest_target {
+                        connect_preview_target(
+                            workspace.clone(),
+                            preview.clone(),
+                            PreviewConnection::Open(target),
+                            connection_state,
+                        );
+                    } else if status.running {
                         toast.set(Some(("Preview command started".into(), Tone::Success)));
                         dioxus_sdk_time::sleep(std::time::Duration::from_millis(700)).await;
                         if let Ok(status) = process.status(&status_workspace).await
@@ -400,17 +486,35 @@ pub(crate) fn ProcessPreviewView(workspace: WorkspaceRecord) -> Element {
                             );
                         }
                         candidates.restart();
-                    } else {
-                        lease.set(None);
+                    } else if stopping {
+                        let active = lease.write().take();
+                        if guest && let Some(active) = active {
+                            let _ = preview.close(&workspace, active).await;
+                        }
                         share.set(None);
                         toast.set(Some(("Preview command stopped".into(), Tone::Success)));
+                    } else {
+                        set_preview_error(
+                            toast,
+                            "The preview command exited before a server became available.",
+                        );
                     }
                 }
                 Err(problem) => {
                     if stopping {
-                        process_running.set(false);
-                        lease.set(None);
-                        share.set(None);
+                        let still_running = guest
+                            && process
+                                .status(&workspace)
+                                .await
+                                .is_ok_and(|status| status.running);
+                        process_running.set(still_running);
+                        if !still_running {
+                            let active = lease.write().take();
+                            if guest && let Some(active) = active {
+                                let _ = preview.close(&workspace, active).await;
+                            }
+                            share.set(None);
+                        }
                     }
                     set_preview_error(toast, problem.to_string());
                 }
@@ -448,6 +552,7 @@ pub(crate) fn ProcessPreviewView(workspace: WorkspaceRecord) -> Element {
             match preview.save(&workspace, config).await {
                 Ok(()) => {
                     configured_target.set(Some(saved_target));
+                    connection_failure.set(None);
                     settings_open.set(false);
                     toast.set(Some(("Preview settings saved".into(), Tone::Success)));
                 }
@@ -458,41 +563,19 @@ pub(crate) fn ProcessPreviewView(workspace: WorkspaceRecord) -> Element {
     };
     rsx! {
         section { class: "flex size-full min-h-0 flex-col bg-card",
-            header { class: "flex min-h-12 flex-nowrap items-center gap-2 border-b border-border bg-background px-3 py-2",
-                div { class: "flex min-w-0 flex-1 items-center gap-2",
-                    span { class: "grid size-7 shrink-0 place-items-center rounded-md bg-primary/10 text-primary",
-                        Icon { icon: AppIcon::Eye, size: 14 }
-                    }
-                    span { class: "min-w-0",
-                        strong { class: "block truncate text-xs font-semibold", "Preview" }
-                        small { class: "block truncate text-[9px] text-muted-foreground",
-                            if url_target() {
-                                "{url}"
-                            } else {
-                                "Port {port}"
-                            }
-                        }
-                    }
-                }
-                InteractivePopover {
-                    id: "preview-settings",
-                    label: "Preview settings",
+            aria_label: if guest { "Linux server preview" } else { "Application preview controls" },
+            crate::toolbar::PreviewToolbar {
+                subtitle: if url_target() { url() } else { format!("Port {}", port()) },
+                crate::toolbar::PreviewSettings {
                     open: settings_open(),
-                    on_open_change: move | next |
-                                                                                                                                                                                                                                                                                                                    settings_open.set(next),
-                    trigger_class: if settings_open() { "touch-target inline-flex h-7 items-center gap-1.5 rounded-md bg-accent px-2 text-[11px] font-medium text-foreground max-[520px]:justify-center max-[520px]:gap-0 max-[520px]:px-0" } else { "touch-target inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground max-[520px]:justify-center max-[520px]:gap-0 max-[520px]:px-0" },
-                    content_class: "absolute top-[calc(100%+6px)] right-0 z-80 max-h-[calc(var(--app-height,100dvh)-4rem)] w-[min(390px,calc(100vw-1rem))] overflow-y-auto rounded-xl border border-border bg-popover p-3 shadow-2xl",
-                    trigger: rsx! {
-                        Icon { icon: AppIcon::Settings, size: 14 }
-                        span { class: "max-[520px]:hidden", "Settings" }
+                    on_open_change: move |next| settings_open.set(next),
+                    description: if guest {
+                        "Bind the server to 127.0.0.1 in the Linux guest and enter its port."
+                    } else {
+                        "Configure how the preview starts and where it connects."
                     },
-                    div { class: "mb-3",
-                        strong { class: "block text-xs font-semibold", "Preview settings" }
-                        p { class: "mt-1 text-[10px] leading-relaxed text-muted-foreground",
-                            "Configure how the preview starts and where it connects."
-                        }
-                    }
-                    div { class: "grid gap-3",
+                    hint: "Stop terminates the started process first, then runs the optional stop command.",
+                    fields: rsx! {
                         label { class: "min-w-0 text-[10px] font-semibold text-muted-foreground",
                             "Start command"
                             input {
@@ -536,18 +619,19 @@ pub(crate) fn ProcessPreviewView(workspace: WorkspaceRecord) -> Element {
                                 }
                             }
                         }
-                        div { class: "grid grid-cols-[6.5rem_minmax(0,1fr)] gap-2",
-                            label { class: "text-[10px] font-semibold text-muted-foreground",
-                                "Target"
-                                select {
-                                    class: "mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs font-semibold text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/35",
-                                    "aria-label": "Preview target type",
-                                    value: if url_target() { "url" } else { "port" },
-                                    disabled: controls_busy,
-                                    onchange: move | event | url_target
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    .set(event.value() == "url"),
-                                    option { value: "port", "Port" }
-                                    option { value: "url", "URL" }
+                        div { class: if guest { "grid" } else { "grid grid-cols-[6.5rem_minmax(0,1fr)] gap-2" },
+                            if !guest {
+                                label { class: "text-[10px] font-semibold text-muted-foreground",
+                                    "Target"
+                                    select {
+                                        class: "mt-1 h-9 w-full rounded-md border border-input bg-background px-2 text-xs font-semibold text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/35",
+                                        "aria-label": "Preview target type",
+                                        value: if url_target() { "url" } else { "port" },
+                                        disabled: controls_busy,
+                                        onchange: move |event| url_target.set(event.value() == "url"),
+                                        option { value: "port", "Port" }
+                                        option { value: "url", "URL" }
+                                    }
                                 }
                             }
                             if url_target() {
@@ -563,20 +647,12 @@ pub(crate) fn ProcessPreviewView(workspace: WorkspaceRecord) -> Element {
                                     }
                                 }
                             } else {
-                                label { class: "min-w-0 text-[10px] font-semibold text-muted-foreground",
-                                    "Port"
-                                    input {
-                                        class: "mt-1 h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/35",
-                                        r#type: "number",
-                                        list: "preview-detected-ports",
-                                        min: "1",
-                                        max: "65535",
-                                        inputmode: "numeric",
-                                        value: port,
-                                        disabled: controls_busy,
-                                        oninput: move |
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                event | port.set(event.value()),
-                                    }
+                                PreviewPortField {
+                                    id: guest.then(|| "guest-preview-port".to_owned()),
+                                    value: port(),
+                                    disabled: controls_busy,
+                                    suggestions: (!guest).then(|| "preview-detected-ports".to_owned()),
+                                    oninput: move |event: FormEvent| port.set(event.value()),
                                 }
                             }
                         }
@@ -588,7 +664,7 @@ pub(crate) fn ProcessPreviewView(workspace: WorkspaceRecord) -> Element {
                                 }
                             }
                         }
-                        if !url_target() {
+                        if !guest && !url_target() {
                             button {
                                 class: "inline-flex h-8 items-center justify-center gap-1.5 rounded-md border border-border bg-secondary px-2 text-[11px] font-medium text-secondary-foreground hover:bg-accent disabled:cursor-wait disabled:opacity-50",
                                 r#type: "button",
@@ -607,42 +683,39 @@ pub(crate) fn ProcessPreviewView(workspace: WorkspaceRecord) -> Element {
                                 }
                             }
                         }
-                        p { class: "text-[9px] leading-relaxed text-muted-foreground",
-                            "Stop terminates the started process first, then runs the optional stop command."
-                        }
-                        button {
-                            class: "inline-flex h-9 items-center justify-center rounded-md bg-primary px-3 text-xs font-semibold text-primary-foreground hover:bg-primary/90 disabled:cursor-wait disabled:opacity-60",
-                            r#type: "button",
+                    },
+                    primary_action: rsx! {
+                        PreviewSettingsAction {
+                            label: if process_busy() { "Saving…" } else { "Save settings" },
                             disabled: process_busy() || target_missing,
-                            onclick: {
+                            on_click: {
                                 let mut persist_settings = persist_settings.clone();
-                                move |_| persist_settings()
+                                move |()| persist_settings()
                             },
-                            if process_busy() {
-                                "Saving…"
-                            } else {
-                                "Save settings"
-                            }
                         }
-                    }
-                    if let Some(active_lease) = lease() {
+                    },
+                    extra_actions: lease().map(|active_lease| rsx! {
                         div { class: "mt-3 grid gap-1 border-t border-border pt-2",
                             button {
                                 class: "flex h-8 items-center gap-2 rounded-md px-2 text-left text-xs text-muted-foreground hover:bg-accent hover:text-foreground",
                                 r#type: "button",
                                 disabled: connecting(),
-                                onclick: move | _ | * reload_key
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        .write() += 1,
+                                onclick: {
+                                    let reload = reload.clone();
+                                    move |_| reload()
+                                },
                                 Icon { icon: AppIcon::Refresh, size: 14 }
                                 "Reload preview"
                             }
-                            a {
-                                class: "flex h-8 items-center gap-2 rounded-md px-2 text-left text-xs text-muted-foreground hover:bg-accent hover:text-foreground",
-                                href: active_lease.url.clone(),
-                                target: "_blank",
-                                rel: "noopener noreferrer",
-                                Icon { icon: AppIcon::ExternalLink, size: 14 }
-                                "Open in new tab"
+                            if !guest {
+                                a {
+                                    class: "flex h-8 items-center gap-2 rounded-md px-2 text-left text-xs text-muted-foreground hover:bg-accent hover:text-foreground",
+                                    href: active_lease.url.clone(),
+                                    target: "_blank",
+                                    rel: "noopener noreferrer",
+                                    Icon { icon: AppIcon::ExternalLink, size: 14 }
+                                    "Open in new tab"
+                                }
                             }
                             if can_share && share().is_none() {
                                 button {
@@ -659,7 +732,7 @@ pub(crate) fn ProcessPreviewView(workspace: WorkspaceRecord) -> Element {
                                 }
                             }
                         }
-                    }
+                    }),
                 }
                 ComboButton {
                     label: primary_label,
@@ -680,11 +753,11 @@ pub(crate) fn ProcessPreviewView(workspace: WorkspaceRecord) -> Element {
                         }
                     },
                     on_open_change: move |next| combo_open.set(next),
-                    DropdownMenuItem::<PreviewAction> {
-                        class: if primary_action == PreviewAction::Connect { "!bg-accent !text-foreground" } else { "" },
-                        value: PreviewAction::Connect,
+                    DropdownMenuItem::<&'static str> {
+                        class: if primary_action == PreviewAction::Connect { PRIMARY_ACTION_CLASS } else { "" },
+                        value: "connect",
                         index: 0_usize,
-                        disabled: controls_busy || target_missing,
+                        disabled: controls_busy || process_busy() || target_missing,
                         on_select: {
                             let connect = connect.clone();
                             move |_| {
@@ -692,14 +765,11 @@ pub(crate) fn ProcessPreviewView(workspace: WorkspaceRecord) -> Element {
                                 connect();
                             }
                         },
-                        span { class: "flex items-center gap-2",
-                            Icon { icon: AppIcon::Eye, size: 14 }
-                            "Connect"
-                        }
+                        PreviewActionLabel { icon: AppIcon::Eye, label: "Connect" }
                     }
-                    DropdownMenuItem::<PreviewAction> {
-                        class: if primary_action == PreviewAction::Connect { "" } else { "!bg-accent !text-foreground" },
-                        value: if process_running() { PreviewAction::Stop } else { PreviewAction::Start },
+                    DropdownMenuItem::<String> {
+                        class: if primary_action == PreviewAction::Connect { "" } else { PRIMARY_ACTION_CLASS },
+                        value: if process_running() { String::from("stop") } else { String::from("start") },
                         index: 1_usize,
                         disabled: start_disabled,
                         on_select: {
@@ -709,16 +779,21 @@ pub(crate) fn ProcessPreviewView(workspace: WorkspaceRecord) -> Element {
                                 toggle_process();
                             }
                         },
-                        span { class: "flex items-center gap-2",
-                            Icon {
-                                icon: if process_running() { AppIcon::Stop } else { AppIcon::Play },
-                                size: 14,
-                            }
-                            if process_running() {
-                                "Stop"
-                            } else {
-                                "Start"
-                            }
+                        PreviewActionLabel {
+                            icon: if process_running() { AppIcon::Stop } else { AppIcon::Play },
+                            label: if process_running() { "Stop" } else { "Start" },
+                        }
+                    }
+                    if guest && lease.read().is_some() {
+                        DropdownMenuItem::<&'static str> {
+                            value: "reload",
+                            index: 2_usize,
+                            disabled: controls_busy || process_busy(),
+                            on_select: move |_| {
+                                combo_open.set(false);
+                                reload();
+                            },
+                            PreviewActionLabel { icon: AppIcon::Refresh, label: "Reload preview" }
                         }
                     }
                 }
@@ -771,7 +846,7 @@ pub(crate) fn ProcessPreviewView(workspace: WorkspaceRecord) -> Element {
                             "Restoring active preview…"
                         }
                     }
-                } else if connecting() {
+                } else if connecting() && lease.read().is_none() {
                     div {
                         class: "flex size-full flex-col items-center justify-center gap-3 p-7 text-center text-sm text-muted-foreground",
                         role: "status",
@@ -779,16 +854,21 @@ pub(crate) fn ProcessPreviewView(workspace: WorkspaceRecord) -> Element {
                             class: "size-5 animate-spin rounded-full border-2 border-border border-t-primary",
                             aria_hidden: "true",
                         }
-                        "Connecting to preview…"
+                        if guest && process_running() {
+                            "Waiting for the preview server…"
+                        } else {
+                            "Connecting to preview…"
+                        }
                     }
                 } else if let Some(active_lease) = lease() {
                     iframe {
                         key: "{reload_key}",
                         class: "size-full border-0 bg-white",
                         src: active_lease.url,
-                        title: "Application preview",
-                        "sandbox": "allow-downloads allow-forms allow-modals allow-pointer-lock allow-popups allow-same-origin allow-scripts",
-                        allow: "clipboard-read; clipboard-write; fullscreen",
+                        title: if guest { "Linux application preview" } else { "Application preview" },
+                        "data-guest-preview": guest.then(|| active_lease.id.clone()),
+                        "sandbox": if guest { "allow-scripts allow-same-origin allow-forms" } else { "allow-downloads allow-forms allow-modals allow-pointer-lock allow-popups allow-same-origin allow-scripts" },
+                        allow: (!guest).then_some("clipboard-read; clipboard-write; fullscreen"),
                         referrerpolicy: "no-referrer",
                         onload: move |_| frame_loading.set(false),
                     }
@@ -801,6 +881,28 @@ pub(crate) fn ProcessPreviewView(workspace: WorkspaceRecord) -> Element {
                                 aria_hidden: "true",
                             }
                             "Loading preview page…"
+                        }
+                    }
+                } else if let Some(message) = connection_failure() {
+                    div { class: "grid size-full min-h-0 place-items-center overflow-y-auto p-5",
+                        div { class: "grid w-full max-w-lg gap-3 rounded-xl border border-border bg-card p-4",
+                            h2 { class: "text-sm font-semibold", "Couldn’t connect to preview" }
+                            if process_running() {
+                                p { class: "text-xs text-muted-foreground", "The start command is still running." }
+                            }
+                            div { class: "max-h-52 overflow-y-auto whitespace-pre-wrap break-words text-xs text-muted-foreground", role: "alert", "{message}" }
+                            div { class: "flex flex-wrap gap-2",
+                                Button {
+                                    label: "Settings",
+                                    kind: ButtonKind::Secondary,
+                                    onclick: move |_| settings_open.set(true),
+                                }
+                                Button {
+                                    label: "Retry connection",
+                                    kind: ButtonKind::Secondary,
+                                    onclick: move |_| connect(),
+                                }
+                            }
                         }
                     }
                 } else {
@@ -830,7 +932,11 @@ pub(crate) fn ProcessPreviewView(workspace: WorkspaceRecord) -> Element {
                                 "Configure the target and optional commands in Settings, then use the action button to start or connect."
                             }
                             p { class: "mt-2 text-xs text-muted-foreground",
-                                "The port remains private; browser traffic passes through an authenticated gateway."
+                                if guest {
+                                    "The port belongs to this workspace’s Linux guest."
+                                } else {
+                                    "The port remains private; browser traffic passes through an authenticated gateway."
+                                }
                             }
                         }
                     }
@@ -945,30 +1051,72 @@ fn apply_preview_target(
             url_target.set(true);
             url.set(selected_url.clone());
         }
-        PreviewTarget::StaticDocument { .. } => {
-            url_target.set(false);
-            port.set(String::new());
-        }
     }
 }
 fn connect_preview_target(
     workspace: WorkspaceRecord,
     preview: syntaxis_app_contracts::PortHandle<dyn crate::PreviewPort>,
-    target: PreviewTarget,
+    request: PreviewConnection,
     mut state: PreviewConnectionState,
 ) {
+    let attempt = *state.attempt.peek();
+    let showing_preview = state.lease.peek().is_some();
     state.connecting.set(true);
+    state.failure.set(None);
     state.toast.set(None);
-    spawn(async move {
-        match preview.open(&workspace, target).await {
-            Ok(created) => {
-                state.lease.set(Some(created));
-                state.share.set(None);
-                *state.reload_key.write() += 1;
+    spawn_forever(async move {
+        let reloading = matches!(&request, PreviewConnection::Reload(_));
+        let result = match request {
+            PreviewConnection::Open(target) => preview.open(&workspace, target).await,
+            PreviewConnection::Reload(active) => preview.refresh(&workspace, &active).await,
+        };
+        if !state
+            .attempt
+            .try_peek()
+            .is_ok_and(|current| *current == attempt)
+        {
+            if let Ok(created) = result
+                && created.lifecycle == PreviewLifecycle::Ephemeral
+            {
+                let _ = preview.close(&workspace, created).await;
             }
-            Err(problem) => set_preview_error(state.toast, problem.to_string()),
+            return;
         }
-        state.connecting.set(false);
+        let retired = match result {
+            Ok(created) => {
+                let retired = match state.lease.try_write() {
+                    Ok(mut slot) => {
+                        let previous = slot.replace(created);
+                        previous.filter(|old| {
+                            !reloading && old.lifecycle == PreviewLifecycle::Ephemeral
+                        })
+                    }
+                    Err(_) if created.lifecycle == PreviewLifecycle::Ephemeral => Some(created),
+                    Err(_) => None,
+                };
+                if !reloading && let Ok(mut share) = state.share.try_write() {
+                    *share = None;
+                }
+                if let Ok(mut key) = state.reload_key.try_write() {
+                    *key += 1;
+                }
+                retired
+            }
+            Err(problem) => {
+                if !showing_preview && let Ok(mut failure) = state.failure.try_write() {
+                    *failure = Some(problem.message);
+                } else if let Ok(mut toast) = state.toast.try_write() {
+                    *toast = Some((problem.to_string(), Tone::Destructive));
+                }
+                None
+            }
+        };
+        if let Ok(mut connecting) = state.connecting.try_write() {
+            *connecting = false;
+        }
+        if let Some(retired) = retired {
+            let _ = preview.close(&workspace, retired).await;
+        }
     });
 }
 fn set_preview_error(mut toast: Signal<Option<(String, Tone)>>, message: impl Into<String>) {

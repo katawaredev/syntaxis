@@ -895,29 +895,22 @@ function exclusive(operation, root) {
   return run;
 }
 
-async function listProjects() {
-  const root = await navigator.storage.getDirectory();
-  let projects;
+async function createCloneDirectory(parent, name) {
+  const destinationExists = () =>
+    new Error("The destination already exists. Choose a different folder name.");
   try {
-    projects = await root.getDirectoryHandle(PROJECTS);
-  } catch {
-    return [];
+    await parent.getDirectoryHandle(name);
+  } catch (error) {
+    if (error.name === "TypeMismatchError") throw destinationExists();
+    if (error.name !== "NotFoundError") throw error;
+    const directory = await parent.getDirectoryHandle(name, { create: true });
+    for await (const _name of directory.keys()) throw destinationExists();
+    return directory;
   }
-  const result = [];
-  for await (const [name, handle] of projects.entries()) {
-    if (handle.kind !== "directory") continue;
-    try {
-      const gitdir = await handle.getDirectoryHandle(".git");
-      await gitdir.getFileHandle("syntaxis-complete");
-      result.push(name);
-    } catch {
-      /* Incomplete clones are not registered. */
-    }
-  }
-  return result.sort();
+  throw destinationExists();
 }
 
-function startClone(request) {
+function startClone(request, localParent, registerLocalClone) {
   httpsUrl(request.url);
   if (request.mode === "blobless")
     throw new Error("Blobless clones are unavailable in browser Git.");
@@ -931,14 +924,19 @@ function startClone(request) {
   clones.set(id, state);
   exclusive(async () => {
     cancellation = controller.signal;
-    const root = await navigator.storage.getDirectory();
-    const projects = await root.getDirectoryHandle(PROJECTS, { create: true });
-    for await (const entry of projects.keys()) {
-      if (entry === name)
-        throw new Error("The destination already exists. Choose a different folder name.");
-    }
     controller.signal.throwIfAborted();
-    const directory = await projects.getDirectoryHandle(name, { create: true });
+    const projects =
+      localParent ??
+      (await (
+        await navigator.storage.getDirectory()
+      ).getDirectoryHandle(PROJECTS, {
+        create: true,
+      }));
+    const create = () => createCloneDirectory(projects, name);
+    // The same lock guards local projects created from the New project dialog.
+    const directory = localParent
+      ? await navigator.locks.request("syntaxis:new-project", { signal: controller.signal }, create)
+      : await create();
     operationRoot = directory;
     try {
       await git.clone({
@@ -962,7 +960,14 @@ function startClone(request) {
       });
       controller.signal.throwIfAborted();
       await git.setConfig({ fs, dir: DIR, path: "http.corsProxy", value: undefined });
-      await fs.promises.writeFile("/.git/syntaxis-complete", "1");
+      controller.signal.throwIfAborted();
+      state.phase = "finalizing";
+      state.percent = null;
+      if (localParent) {
+        state.slug = await registerLocalClone(directory);
+      } else {
+        await fs.promises.writeFile("/.git/syntaxis-complete", "1");
+      }
     } catch (error) {
       // Only this operation's newly created directory is removed.
       await projects.removeEntry(name, { recursive: true });
@@ -1027,7 +1032,6 @@ const operations = {
   history,
   commitMessage,
   commitDetail,
-  listProjects,
 };
 
 globalThis.SyntaxisBrowserGit = {
@@ -1041,7 +1045,12 @@ globalThis.SyntaxisBrowserGit = {
         }),
     ]),
   ),
-  startClone,
+  startClone(request) {
+    return startClone(request);
+  },
+  startLocalClone(request, parent, register) {
+    return startClone(request, parent, register);
+  },
   async cloneStatus(id) {
     const state = clones.get(id);
     if (!state) throw new Error("Clone operation not found.");
@@ -1050,6 +1059,7 @@ globalThis.SyntaxisBrowserGit = {
       done: state.done,
       error: state.error,
       name: state.name,
+      slug: state.slug,
       cancelled: state.controller.signal.aborted,
       phase: state.phase,
       percent: state.percent,
@@ -1061,7 +1071,8 @@ globalThis.SyntaxisBrowserGit = {
     return true;
   },
   cancelClone(id) {
-    clones.get(id)?.controller.abort();
+    const state = clones.get(id);
+    if (state && !state.done && state.phase !== "finalizing") state.controller.abort();
     return true;
   },
 };

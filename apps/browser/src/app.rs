@@ -31,6 +31,11 @@ pub fn App() -> Element {
     let geist_font_face = format!(
         "@font-face {{ font-family: 'Geist Variable'; src: url('{GEIST_FONT}') format('woff2'); font-style: normal; font-weight: 100 900; font-display: swap; }}",
     );
+    let dev_wisp_port = if cfg!(debug_assertions) {
+        option_env!("SYNTAXIS_DEV_WISP_PORT")
+    } else {
+        None
+    };
     rsx! {
         document::Link { rel: "icon", r#type: "image/svg+xml", href: FAVICON_SVG }
         document::Link { rel: "icon", r#type: "image/png", sizes: "96x96", href: FAVICON_96 }
@@ -38,6 +43,9 @@ pub fn App() -> Element {
         document::Link { rel: "apple-touch-icon", sizes: "180x180", href: APPLE_TOUCH_ICON }
         document::Link { rel: "manifest", href: SITE_MANIFEST }
         document::Meta { name: "theme-color", content: "#1f2021" }
+        if let Some(port) = dev_wisp_port {
+            document::Meta { name: "syntaxis-dev-wisp-port", content: port }
+        }
         document::Link {
             rel: "preload",
             href: GEIST_FONT,

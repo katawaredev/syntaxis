@@ -107,7 +107,17 @@ fn handle_message(
         ClientMessage::List => manager
             .list(&workspace.id)
             .map(|sessions| vec![ServerMessage::Sessions { sessions }]),
-        ClientMessage::Create { name, size } => manager
+        ClientMessage::Create {
+            command: Some(_), ..
+        } => Err(TerminalError::new(
+            TerminalErrorCode::InvalidRequest,
+            "This terminal transport does not accept startup commands",
+        )),
+        ClientMessage::Create {
+            name,
+            size,
+            command: None,
+        } => manager
             .create(workspace, name.as_deref(), size)
             .and_then(|session| {
                 let (_, attachment) = manager.attach(&workspace.id, &session.id)?;
@@ -290,6 +300,7 @@ mod tests {
                 ClientMessage::Create {
                     name: Some(name.into()),
                     size: TerminalSize::DEFAULT,
+                    command: None,
                 },
                 &workspace,
                 &manager,

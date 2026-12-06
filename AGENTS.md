@@ -28,6 +28,12 @@ Read [Runtime guide](docs/runtimes.md) before runtime-sensitive work and
   **debug-only** login on a trusted LAN. It temporarily opens the UFW port when
   available. Never extend this bypass to production/release builds.
 
+## Pi version updates
+
+When updating the supported Pi version, follow
+[Maintaining the Pi integration](docs/pi-maintenance.md), including the
+[browser relay provider review and test](docs/pi-maintenance.md#browser-relay-provider-coverage).
+
 ## Dioxus
 
 Use Dioxus 0.7 APIs and [0.7 documentation](https://dioxuslabs.com/learn/0.7).

@@ -1,13 +1,11 @@
 //! Browser-local service composition.
 
 #[cfg(target_arch = "wasm32")]
-mod ai;
-#[cfg(any(target_arch = "wasm32", test))]
+mod ai_client;
+#[cfg(test)]
 mod ai_resource_format;
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(test)]
 mod ai_tool_text;
-#[cfg(target_arch = "wasm32")]
-mod ai_tools;
 #[cfg(target_arch = "wasm32")]
 mod bridge;
 #[cfg(target_arch = "wasm32")]
@@ -15,11 +13,19 @@ mod files;
 #[cfg(target_arch = "wasm32")]
 mod git;
 #[cfg(target_arch = "wasm32")]
+mod guest_ai;
+#[cfg(target_arch = "wasm32")]
 mod kernel;
 #[cfg(target_arch = "wasm32")]
 mod language_services;
 #[cfg(target_arch = "wasm32")]
+mod notifications;
+#[cfg(target_arch = "wasm32")]
 mod preview;
+#[cfg(target_arch = "wasm32")]
+mod project_metadata;
+#[cfg(any(target_arch = "wasm32", test))]
+mod project_starters;
 #[cfg(target_arch = "wasm32")]
 mod terminal;
 #[cfg(target_arch = "wasm32")]
@@ -34,8 +40,6 @@ mod workspaces;
 use syntaxis_app_contracts::WorkspaceEventBus;
 use syntaxis_app_shell::AppServices;
 
-#[cfg(target_arch = "wasm32")]
-pub use ai::BrowserAiAdapter;
 #[cfg(target_arch = "wasm32")]
 pub use files::{
     BrowserFilesClipboard, BrowserFilesSession, BrowserImagePreview, BrowserWorkspaceFiles,
@@ -78,11 +82,19 @@ pub fn services() -> AppServices {
             workspace_events.clone(),
         ));
         let git = Rc::new(BrowserGitAdapter::new(workspace_events.clone()));
-        let preview = Rc::new(BrowserPreviewAdapter::new(OpfsWorkspaceFiles));
-        let ai = Rc::new(BrowserAiAdapter::new(workspace_events.clone()));
+        let preview = Rc::new(BrowserPreviewAdapter::default());
+        let mut preview_ports = PreviewPorts::default().with_preview(preview.clone());
+        if preview::GUEST_PREVIEW_ORIGIN.is_some_and(|origin| !origin.is_empty()) {
+            preview_ports = preview_ports
+                .with_guest_loopback()
+                .with_config(preview.clone())
+                .with_process(preview);
+        }
+        let ai = Rc::new(guest_ai::GuestAi);
         return services
             .with_workspace_catalog(Rc::new(BrowserWorkspaceCatalog))
             .with_workspace_clone(Rc::new(BrowserWorkspaceCatalog))
+            .with_workspace_projects(Rc::new(BrowserWorkspaceCatalog))
             .with_runtime_status(Rc::new(BrowserWorkspaceCatalog))
             .with_files(
                 FilesPorts::new(files, search, session)
@@ -96,6 +108,7 @@ pub fn services() -> AppServices {
             )
             .with_terminal(
                 TerminalPorts::default()
+                    .with_direct_start()
                     .with_commands(terminal.clone())
                     .with_transport(terminal.clone())
                     .with_network(terminal.clone())
@@ -111,15 +124,14 @@ pub fn services() -> AppServices {
                     .with_connection(git.clone())
                     .with_network(git),
             )
-            .with_preview(PreviewPorts::default().with_preview(preview))
+            .with_preview(preview_ports)
+            .with_notifications(Rc::new(notifications::BrowserNotifications))
             .with_ai(
                 AiPorts::default()
                     .with_conversation(ai.clone())
-                    .with_models(ai.clone())
-                    .with_settings(ai.clone())
                     .with_provider_auth(ai.clone())
-                    .with_resources(ai.clone())
-                    .with_client(ai),
+                    .with_models(ai)
+                    .with_client(Rc::new(ai_client::BrowserAiClient)),
             );
     }
     #[cfg(not(target_arch = "wasm32"))]

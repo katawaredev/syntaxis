@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -9,11 +10,15 @@ import { extname, join, resolve, sep } from "node:path";
 import { strToU8, zipSync } from "fflate";
 import puppeteer from "puppeteer-core";
 
-import { checkAiNavigation } from "./ai-navigation-smoke.mjs";
-
 let staticServer;
 let baseUrl = process.env.BROWSER_URL ?? "http://127.0.0.1:4174";
 if (process.env.BROWSER_DIST) {
+  const deployment = JSON.parse(
+    await readFile(new URL("../apps/browser/vercel.json", import.meta.url), "utf8"),
+  );
+  const browserPolicy = deployment.headers[0].headers.find(
+    ({ key }) => key.toLowerCase() === "content-security-policy",
+  ).value;
   const root = resolve(process.env.BROWSER_DIST);
   staticServer = createServer(async (request, response) => {
     try {
@@ -35,6 +40,7 @@ if (process.env.BROWSER_DIST) {
         "cache-control": "no-store",
         "cross-origin-opener-policy": "same-origin",
         "cross-origin-embedder-policy": "require-corp",
+        "content-security-policy": browserPolicy,
         "accept-ranges": "bytes",
       };
       const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers.range ?? "");
@@ -72,7 +78,6 @@ const browser = await puppeteer.launch({ headless: true, executablePath });
 const page = await browser.newPage();
 const browserErrors = [];
 const serverRequests = [];
-const providerRequests = [];
 const previewNetworkRequests = [];
 const previewPolicyBlocks = [];
 const fixtureDirectory = await mkdtemp(join(tmpdir(), "syntaxis-browser-smoke-"));
@@ -81,12 +86,28 @@ await writeFile(
   archivePath,
   zipSync({
     "README.md": strToU8("# Browser workspace\n"),
+    "favicon.svg": strToU8(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="red"/></svg>',
+    ),
+    "package.json": strToU8(
+      JSON.stringify({
+        name: "syntaxis-browser-smoke",
+        scripts: { smoke: "printf 'project-command-ran\\n'", dev: "node preview-server.cjs" },
+      }),
+    ),
     "index.html": strToU8(
-      '<!doctype html><link rel="stylesheet" href="style.css"><main id="preview-smoke">Preview smoke</main><img src="https://preview.invalid/pixel.png">',
+      '<!doctype html><main id="preview-smoke" style="color: rgb(12, 34, 56)">Preview smoke</main><img src="https://preview.invalid/pixel.png">',
     ),
-    "style.css": strToU8(
-      '@import url("https://preview.invalid/leak.css"); #preview-smoke { color: rgb(12, 34, 56); }\n',
-    ),
+    "preview-server.cjs": strToU8(`require("node:http").createServer((request, response) => {
+      if (request.url === "/ping") {
+        response.writeHead(204).end();
+        return;
+      }
+      response.writeHead(200, { "Content-Type": "text/html" });
+      response.end(\`<button onclick="fetch('/ping').then(result => {
+        if (result.ok) this.textContent = Number(this.textContent) + 1;
+      })">0</button>\`);
+    }).listen(5173, "127.0.0.1", () => console.log("preview-listening"));`),
   }),
 );
 
@@ -121,59 +142,7 @@ page.on("request", async (request) => {
     await request.respond({ status: 204 });
     return;
   }
-  if (url.hostname !== "provider.invalid") {
-    await request.continue();
-    return;
-  }
-  const corsHeaders = {
-    "access-control-allow-origin": "*",
-    "access-control-allow-headers":
-      request.headers()["access-control-request-headers"] ?? "authorization,content-type",
-    "access-control-allow-methods": "POST,OPTIONS",
-  };
-  if (request.method() === "OPTIONS") {
-    await request.respond({ status: 204, headers: corsHeaders });
-    return;
-  }
-  providerRequests.push({
-    authorization: request.headers().authorization,
-    body: JSON.parse(request.postData() ?? "{}"),
-  });
-  const content = providerRequests.at(-1)?.body.messages?.at(-1)?.content;
-  const prompt =
-    typeof content === "string"
-      ? content
-      : content
-          ?.filter((part) => part.type === "text")
-          .map((part) => part.text)
-          .join("");
-  if (prompt === "Cancel me") {
-    await new Promise((resolve) => setTimeout(resolve, 2_000));
-  }
-  const body =
-    prompt === "Exceed limit"
-      ? `data: ${JSON.stringify({ choices: [{ delta: { content: "x".repeat(1_048_576) } }] })}\n\n`
-      : [
-          'data: {"choices":[{"delta":{"content":"hel"}}]}',
-          "",
-          'data: {"choices":[{"delta":{"content":"lo!"}}]}',
-          "",
-          'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}',
-          "",
-          "data: [DONE]",
-          "",
-          "",
-        ].join("\n");
-  await request
-    .respond({
-      status: 200,
-      contentType: "text/event-stream",
-      headers: { ...corsHeaders, "cache-control": "no-store" },
-      body,
-    })
-    .catch((error) => {
-      if (prompt !== "Cancel me") throw error;
-    });
+  await request.continue();
 });
 
 async function open(path, ready) {
@@ -187,21 +156,312 @@ async function open(path, ready) {
 
 let stage = "home";
 try {
-  await open("/", "section[aria-labelledby='recent-title']");
-  const browserWorkspace = await page.waitForSelector("button[aria-label='Browser workspace']", {
-    timeout: 30_000,
+  stage = "project destination without a writable picker";
+  const pickerOverride = await page.evaluateOnNewDocument(() => {
+    Object.defineProperty(window, "showDirectoryPicker", { value: undefined });
   });
-  if (!browserWorkspace) throw new Error("Browser workspace action was not rendered.");
-  const archiveInput = await page.waitForSelector('input[name="workspace-archive"]');
-  if (!archiveInput) throw new Error("Workspace ZIP import was not rendered.");
-  await archiveInput.uploadFile(archivePath);
-  await page.waitForFunction(() => location.pathname.endsWith("/files"), { timeout: 30_000 });
-  await page.waitForSelector("#workspace-main-content", { timeout: 30_000 });
-  await page.waitForFunction(() => globalThis.SyntaxisBrowserArchive?.version === 1, {
-    timeout: 30_000,
-  });
+  await open("/new-project", "#new-project-choose-archive");
+  assert.equal(await page.$("#new-project-choose-folder"), null);
+  assert.equal(
+    await page.$eval("#new-project-destination-name", (value) => value.textContent),
+    "Browser storage",
+  );
+  await page.waitForSelector("#new-project-templates");
+  await open("/clone-project", "#git-clone-choose-folder");
+  if (!(await page.$eval("#git-clone-choose-folder", (picker) => picker.disabled))) {
+    throw new Error("The Git clone dialog offered device storage without a writable picker.");
+  }
+  assert.equal(await page.$('[role="dialog"] input[name="workspace-archive"]'), null);
+  await page.removeScriptToEvaluateOnNewDocument(pickerOverride.identifier);
 
-  stage = "Files search, open, and static Preview";
+  await open("/", "section[aria-labelledby='recent-title']");
+  const homeActions = await page.$$eval("#home-workspace-actions button[aria-label]", (buttons) =>
+    buttons.map((button) => button.getAttribute("aria-label")),
+  );
+  assert.deepEqual(homeActions, ["Open Workspace", "Open Git URL", "New Project"]);
+  assert.equal(await page.$('input[name="workspace-archive"]'), null);
+  await page.waitForFunction(
+    () =>
+      document.querySelector('button[aria-label="New Project"] small')?.textContent ===
+      "Scaffold a new project",
+  );
+  stage = "browser project creation, duplicate protection, and reopen";
+  await clickButton(page, "New Project");
+  await page.waitForSelector("#new-project-choose-folder");
+  assert.equal(await page.$("#new-project-choose-archive"), null);
+  const templateAvailability = await page.$$eval("#new-project-templates button", (buttons) =>
+    Object.fromEntries(
+      buttons.map((button) => [button.querySelector("strong")?.textContent, !button.disabled]),
+    ),
+  );
+  for (const name of [
+    "shadcn/ui",
+    "SolidStart",
+    "TanStack Start",
+    "React Router",
+    "Dioxus",
+    "Tauri",
+    ".NET Console",
+    "Blazor",
+    "ASP.NET Core API",
+    ".NET Aspire",
+    "Vite+",
+  ]) {
+    assert.equal(templateAvailability[name], true, `${name} should be available in the browser.`);
+  }
+  await page.evaluate(async () => {
+    const storage = await navigator.storage.getDirectory();
+    const parent = await storage.getDirectoryHandle("Smoke Parent", { create: true });
+    window.showDirectoryPicker = async ({ mode }) => {
+      if (mode !== "readwrite") throw new Error("The project picker must request write access.");
+      return parent;
+    };
+  });
+  await page.click("#new-project-choose-folder");
+  await page.waitForFunction(
+    () => document.querySelector("#new-project-destination-name")?.textContent === "Smoke Parent",
+  );
+  await clickButton(page, "Use browser storage");
+  await page.waitForFunction(
+    () =>
+      document.querySelector("#new-project-destination-name")?.textContent === "Browser storage",
+  );
+  await setInputValue(page, "#new-project-path", "Smoke Project");
+  await clickButton(page, "Create project");
+  await page.waitForFunction(() => document.body.innerText.includes("Empty project created"));
+  await clickButton(page, "Open project");
+  await page.waitForSelector("#workspace-main-content");
+  const projectPath = new URL(page.url()).pathname;
+  if (!/^\/workspaces\/browser-project-[a-f\d-]+\/files$/.test(projectPath)) {
+    throw new Error(`New project lacked a stable browser project URL: ${projectPath}`);
+  }
+  await open(projectPath, "#workspace-main-content");
+  const isProjectRoot = await page.evaluate(async () => {
+    const storage = await navigator.storage.getDirectory();
+    const projects = await storage.getDirectoryHandle(".syntaxis-projects");
+    const child = await projects.getDirectoryHandle("Smoke Project");
+    return child.isSameEntry(globalThis.__SYNTAXIS_BROWSER_WORKSPACE_ROOT__);
+  });
+  if (!isProjectRoot) throw new Error("Reload did not restore the new project's child handle.");
+  await open("/", "section[aria-labelledby='recent-title']");
+  await page.waitForFunction(
+    (path) =>
+      [...document.querySelectorAll("section[aria-labelledby='recent-title'] a")].some(
+        (link) => new URL(link.href).pathname === path,
+      ),
+    {},
+    projectPath,
+  );
+  await clickButton(page, "New Project");
+  await page.waitForSelector("#new-project-path");
+  await setInputValue(page, "#new-project-path", "Smoke Project");
+  await clickButton(page, "Create project");
+  await page.waitForFunction(() =>
+    document.body.innerText.includes("already exists. Choose another name."),
+  );
+  await clickButton(page, "Cancel");
+
+  stage = "opened folder recents and safe removal";
+  const openFolderPicker = await page.evaluateOnNewDocument(() => {
+    window.showDirectoryPicker = async ({ mode }) => {
+      if (mode !== "readwrite") throw new Error("Opening a project must request write access.");
+      const storage = await navigator.storage.getDirectory();
+      const directory = await storage.getDirectoryHandle("Smoke Local Folder", { create: true });
+      const file = await directory.getFileHandle("kept.txt", { create: true });
+      const stream = await file.createWritable();
+      await stream.write("Folder contents");
+      await stream.close();
+      return directory;
+    };
+  });
+  await open("/", "#home-workspace-actions");
+  await clickButton(page, "Open Workspace");
+  await page.waitForSelector("#saved-workspaces-title");
+  await clickButton(page, "Open folder…");
+  await page.waitForSelector("#workspace-main-content");
+  const folderPath = new URL(page.url()).pathname;
+  assert.match(folderPath, /^\/workspaces\/browser-project-[a-f\d-]+\/files$/);
+  await open("/", "#home-workspace-actions");
+  const folderActionSelector = 'summary[aria-label="Project actions for Smoke Local Folder"]';
+  await page.waitForSelector(folderActionSelector);
+  await clickButton(page, "Open Workspace");
+  await page.waitForSelector("#saved-workspaces-title");
+  await clickButton(page, "Open folder…");
+  await page.waitForSelector("#workspace-main-content");
+  assert.equal(
+    new URL(page.url()).pathname,
+    folderPath,
+    "Picking a folder again should reuse its project.",
+  );
+  await open("/", folderActionSelector);
+  await page.focus(folderActionSelector);
+  await page.keyboard.press("Enter");
+  assert.deepEqual(
+    await page.$$eval("details[open] button", (buttons) =>
+      buttons.map((button) => button.textContent.trim()),
+    ),
+    ["Delete…"],
+  );
+  await clickButton(page, "Delete…", "details[open] button");
+  await page.waitForSelector('#remove-workspace-files[aria-checked="false"]');
+  await clickButton(page, "Remove workspace");
+  await page.waitForSelector(folderActionSelector, { hidden: true });
+  await open("/", "#home-workspace-actions");
+  await page.waitForFunction(() => !document.body.innerText.includes("Loading workspaces"));
+  assert.equal(await page.$(folderActionSelector), null);
+  await clickButton(page, "Open Workspace");
+  const savedWorkspace = 'button[name="saved-workspace"]';
+  await page.waitForSelector(savedWorkspace);
+  assert.deepEqual(
+    await page.$$eval(savedWorkspace, (buttons) =>
+      buttons.map((button) => [button.value, button.textContent.trim()]),
+    ),
+    [[folderPath.split("/")[2], "Smoke Local Folder"]],
+  );
+  await page.focus(savedWorkspace);
+  await page.keyboard.press("Space");
+  await page.waitForSelector(`${savedWorkspace}[aria-pressed="true"]`);
+  await clickButton(page, "Open workspace", '[role="dialog"] button');
+  await page.waitForSelector("#workspace-main-content");
+  assert.equal(new URL(page.url()).pathname, folderPath);
+  assert.equal(
+    await page.evaluate(async () => {
+      const file = await globalThis.__SYNTAXIS_BROWSER_WORKSPACE_ROOT__.getFileHandle("kept.txt");
+      return (await file.getFile()).text();
+    }),
+    "Folder contents",
+  );
+  await open("/", folderActionSelector);
+  await page.click(folderActionSelector);
+  await clickButton(page, "Delete…", "details[open] button");
+  await confirmFileDeletion(page);
+  await page.evaluate(() => {
+    const requestPermission = FileSystemHandle.prototype.requestPermission;
+    FileSystemHandle.prototype.requestPermission = function (options) {
+      if (this.name === "Smoke Local Folder") return Promise.resolve("denied");
+      return requestPermission.call(this, options);
+    };
+    globalThis.restoreSmokeFolderPermission = () => {
+      FileSystemHandle.prototype.requestPermission = requestPermission;
+    };
+  });
+  await clickButton(page, "Delete files and remove");
+  await page.waitForFunction(() =>
+    document.querySelector('[role="dialog"] [role="alert"]')?.textContent.includes("write access"),
+  );
+  assert.equal(
+    await page.evaluate(async () => {
+      const storage = await navigator.storage.getDirectory();
+      const directory = await storage.getDirectoryHandle("Smoke Local Folder");
+      const file = await directory.getFileHandle("kept.txt");
+      return (await file.getFile()).text();
+    }),
+    "Folder contents",
+  );
+  await page.evaluate(() => globalThis.restoreSmokeFolderPermission());
+  await clickButton(page, "Delete files and remove");
+  await page.waitForSelector(folderActionSelector, { hidden: true });
+  assert.equal(
+    await page.evaluate(async () => {
+      const storage = await navigator.storage.getDirectory();
+      const names = [];
+      for await (const name of storage.keys()) names.push(name);
+      return names.includes("Smoke Local Folder");
+    }),
+    false,
+  );
+  await page.removeScriptToEvaluateOnNewDocument(openFolderPicker.identifier);
+
+  stage = "private Git project deletion";
+  await page.evaluate(async () => {
+    const storage = await navigator.storage.getDirectory();
+    const repositories = await storage.getDirectoryHandle(".syntaxis-repositories", {
+      create: true,
+    });
+    const clone = await repositories.getDirectoryHandle("smoke-clone", { create: true });
+    const git = await clone.getDirectoryHandle(".git", { create: true });
+    await git.getFileHandle("syntaxis-complete", { create: true });
+  });
+  const cloneActions = 'summary[aria-label="Project actions for smoke-clone"]';
+  await open("/", cloneActions);
+  await page.click(cloneActions);
+  await clickButton(page, "Delete…", "details[open] button");
+  await confirmFileDeletion(page);
+  await clickButton(page, "Delete files and remove");
+  await page.waitForSelector(cloneActions, { hidden: true });
+  assert.equal(
+    await page.evaluate(async () => {
+      const storage = await navigator.storage.getDirectory();
+      const repositories = await storage.getDirectoryHandle(".syntaxis-repositories");
+      return (await repositories.keys().next()).done;
+    }),
+    true,
+  );
+
+  stage = "saved browser project and archive import without a folder picker";
+  const privateActions = 'summary[aria-label="Project actions for Smoke Project"]';
+  await open("/", privateActions);
+  await page.click(privateActions);
+  await clickButton(page, "Delete…", "details[open] button");
+  await page.waitForSelector('[role="dialog"]');
+  await clickButton(page, "Remove workspace");
+  await page.waitForSelector(privateActions, { hidden: true });
+  const noFolderPicker = await page.evaluateOnNewDocument(() => {
+    Object.defineProperty(window, "showDirectoryPicker", { value: undefined });
+  });
+  await open("/", "#home-workspace-actions");
+  const fallbackActions = await page.$$eval("#home-workspace-actions [aria-label]", (actions) =>
+    actions.map((action) => action.getAttribute("aria-label")),
+  );
+  assert.deepEqual(fallbackActions, ["Open Workspace", "Open Git URL", "New Project"]);
+  await clickButton(page, "Open Workspace");
+  await page.waitForSelector("#open-workspace-choose-archive");
+  await page.waitForSelector(savedWorkspace);
+  assert.deepEqual(
+    await page.$$eval(savedWorkspace, (buttons) =>
+      buttons.map((button) => [button.value, button.textContent.trim()]),
+    ),
+    [[projectPath.split("/")[2], "Smoke Project"]],
+  );
+  await page.click(savedWorkspace);
+  await page.waitForSelector(`${savedWorkspace}[aria-pressed="true"]`);
+  await clickButton(page, "Open workspace", '[role="dialog"] button');
+  await page.waitForSelector("#workspace-main-content");
+  assert.equal(new URL(page.url()).pathname, projectPath);
+  await open("/", privateActions);
+  await clickButton(page, "Open Workspace");
+  let archiveInput = await page.waitForSelector("#open-workspace-choose-archive");
+  const badArchivePath = join(fixtureDirectory, "invalid.zip");
+  await writeFile(badArchivePath, "this is not a ZIP");
+  await archiveInput.uploadFile(badArchivePath);
+  await page.waitForFunction(
+    () => document.querySelector("#new-project-path")?.value === "invalid",
+  );
+  await setInputValue(page, "#new-project-path", "Imported Project");
+  await clickButton(page, "Import project");
+  await page.waitForSelector("#new-project-path-error");
+  await clickButton(page, "Remove archive");
+  await page.waitForSelector("#new-project-templates");
+  archiveInput = await page.waitForSelector("#new-project-choose-archive");
+  await archiveInput.uploadFile(archivePath);
+  await page.waitForSelector("#new-project-templates", { hidden: true });
+  await clickButton(page, "Import project");
+  await page.waitForFunction(() => document.body.innerText.includes("Archive imported"));
+  await clickButton(page, "Open project");
+  await page.waitForSelector("#workspace-main-content");
+  const archiveWorkspace = new URL(page.url()).pathname.replace(/\/files$/, "");
+  assert.match(archiveWorkspace, /^\/workspaces\/browser-project-[a-f\d-]+$/);
+  await page.removeScriptToEvaluateOnNewDocument(noFolderPicker.identifier);
+  await open(`${archiveWorkspace}/files`, "#workspace-main-content");
+  const archiveIsProjectRoot = await page.evaluate(async () => {
+    const storage = await navigator.storage.getDirectory();
+    const projects = await storage.getDirectoryHandle(".syntaxis-projects");
+    const child = await projects.getDirectoryHandle("Imported Project");
+    return child.isSameEntry(globalThis.__SYNTAXIS_BROWSER_WORKSPACE_ROOT__);
+  });
+  assert.equal(archiveIsProjectRoot, true);
+
+  stage = "Files search, open, and HTML preview";
   await clickButton(page, "Search");
   await page.waitForSelector('input[aria-label="Search workspace"]', { timeout: 30_000 });
   await setInputValue(page, 'input[aria-label="Search workspace"]', "Preview smoke");
@@ -228,16 +488,13 @@ try {
       ),
     { timeout: 30_000 },
   );
-  await clickLink(page, "Preview");
-  const previewFrameElement = await page.waitForSelector(
-    'iframe[title="Workspace preview"][src^="blob:"]',
-    {
-      timeout: 30_000,
-    },
-  );
-  if (!previewFrameElement) throw new Error("Browser Preview did not render its blob lease.");
+  await page.waitForSelector('button[aria-label="Show HTML preview"]');
+  await clickButton(page, "Show HTML preview");
+  const htmlFrameSelector = 'iframe[title="HTML preview"][srcdoc]';
+  const previewFrameElement = await page.waitForSelector(htmlFrameSelector);
   const previewFrame = await previewFrameElement.contentFrame();
-  if (!previewFrame) throw new Error("Browser Preview iframe did not create a browsing context.");
+  assert.ok(previewFrame, "Files HTML preview should create a browsing context");
+  assert.equal(await previewFrameElement.evaluate((frame) => frame.getAttribute("sandbox")), "");
   await previewFrame.waitForSelector("#preview-smoke", {
     timeout: 30_000,
   });
@@ -251,32 +508,32 @@ try {
   }));
   if (previewResult.text !== "Preview smoke" || previewResult.color !== "rgb(12, 34, 56)") {
     throw new Error(
-      `Browser Preview did not render the imported document and asset: ${JSON.stringify(previewResult)}`,
+      `Files HTML preview did not render the document and inline style: ${JSON.stringify(previewResult)}`,
     );
   }
   if (previewNetworkRequests.length > 0) {
     throw new Error(
-      `Browser Preview attempted external requests:\n${previewNetworkRequests.join("\n")}`,
+      `Files HTML preview attempted external requests:\n${previewNetworkRequests.join("\n")}`,
     );
   }
   if (previewPolicyBlocks.length === 0) {
-    throw new Error("Browser Preview did not enforce its no-network content policy.");
+    throw new Error("Files HTML preview did not enforce its no-network content policy.");
   }
+  await clickButton(page, "Show HTML source");
+  await page.waitForSelector(htmlFrameSelector, { hidden: true });
 
   stage = "Interactive Linux terminal";
-  await open("/workspaces/browser/terminal", "[data-terminal-shell]");
+  await open(`${archiveWorkspace}/terminal`, "[data-terminal-shell]");
   await page.waitForFunction(() => globalThis.SyntaxisBrowserKernel?.version === 1, {
     timeout: 30_000,
   });
-  await page.evaluate(() => {
-    const meta = document.createElement("meta");
-    meta.name = "syntaxis-demo-wisp";
-    meta.content = "wss://demo-relay.invalid/wisp/";
-    document.head.append(meta);
-  });
-  const networkButton = 'button[aria-label="Terminal network settings"]';
   const relayInput = "#terminal-wisp-relay";
-  await page.click(networkButton);
+  assert.equal(await page.$('button[aria-label="Terminal network settings"]'), null);
+  const openRelaySettings = async () => {
+    await page.click("#connection-settings-trigger");
+    await clickButton(page, "Wisp relay");
+  };
+  await openRelaySettings();
   await page.waitForSelector(`${relayInput}:not([disabled])`);
   await setInputValue(page, relayInput, "https://not-a-wisp-url.invalid/");
   await clickButton(page, "Save relay");
@@ -286,7 +543,7 @@ try {
   await page.waitForFunction(() =>
     document.querySelector("#terminal-wisp-help")?.textContent.includes("Leave blank to use"),
   );
-  await clickButton(page, "Use demo relay");
+  await setInputValue(page, relayInput, "");
   await page.waitForFunction(() => document.querySelector("#terminal-wisp-relay")?.value === "");
   await setInputValue(page, relayInput, "wss://my-relay.invalid/wisp/");
   await clickButton(page, "Save relay");
@@ -294,7 +551,7 @@ try {
     document.querySelector("#terminal-wisp-result")?.textContent.includes("Saved."),
   );
   await clickButton(page, "Close");
-  await page.click(networkButton);
+  await openRelaySettings();
   await page.waitForFunction(
     () => document.querySelector("#terminal-wisp-relay")?.value === "wss://my-relay.invalid/wisp/",
   );
@@ -308,6 +565,23 @@ try {
   await page.waitForSelector('button[aria-label="New terminal"]:not([disabled])', {
     timeout: 120_000,
   });
+  await page.click('button[aria-label="Run command"]');
+  const command = await page.waitForFunction(() =>
+    [...document.querySelectorAll(".syntaxis-menu-content [role=option]")].find((item) =>
+      item.textContent.includes("npm run smoke"),
+    ),
+  );
+  const menu = await page.$eval(".syntaxis-menu-content", (element) => element.textContent);
+  assert.match(menu, /npm run smoke/);
+  assert.doesNotMatch(menu, /Linux · system information/);
+  await command.asElement().click();
+  await page.waitForFunction(
+    () =>
+      [...document.querySelectorAll(".xterm-rows > div")].some(
+        (row) => row.textContent?.trim() === "project-command-ran",
+      ),
+    { timeout: 120_000 },
+  );
   await page.click('button[aria-label="New terminal"]:not([disabled])');
   await page.waitForSelector("#terminal-name", { timeout: 30_000 });
   await setInputValue(page, "#terminal-name", "smoke shell");
@@ -332,7 +606,7 @@ try {
   await page.waitForFunction(
     async () => {
       try {
-        const root = await navigator.storage.getDirectory();
+        const root = globalThis.__SYNTAXIS_BROWSER_WORKSPACE_ROOT__;
         return (
           (await (await (await root.getFileHandle("linux-smoke.txt")).getFile()).text()) ===
           "guest persisted"
@@ -353,7 +627,7 @@ try {
   await page.waitForFunction(
     async () => {
       try {
-        const root = await navigator.storage.getDirectory();
+        const root = globalThis.__SYNTAXIS_BROWSER_WORKSPACE_ROOT__;
         return (
           (await (await (await root.getFileHandle("cancelled-smoke.txt")).getFile()).text()) ===
           "resumed"
@@ -365,8 +639,78 @@ try {
     { timeout: 30_000 },
   );
 
+  stage = "Linux server preview across workspace modules";
+  await clickLink(page, "Preview");
+  await page.waitForFunction(
+    () => document.querySelector('[aria-current="page"]')?.textContent.trim() === "Preview",
+  );
+  if (await page.$('section[aria-label="Linux server preview"]')) {
+    await page.waitForSelector('button[aria-label="Connect to the preview target"]:enabled');
+    await clickButton(page, "Preview settings");
+    const startCommand = 'input[list="preview-start-commands"]';
+    const stopCommand = 'input[list="preview-stop-commands"]';
+    await setInputValue(page, startCommand, "npm run dev");
+    await setInputValue(page, stopCommand, "printf stopped > preview-stopped.txt");
+    await clickButton(page, "Save settings");
+    const startButton = 'button[aria-label="Start the configured preview command"]:enabled';
+    await page.waitForSelector(startButton);
+    await page.click(startButton);
+    const guestFrameSelector = 'iframe[title="Linux application preview"]';
+    const guestElement = await page.waitForSelector(guestFrameSelector, { visible: true });
+    const guestFrame = await guestElement.contentFrame();
+    assert.ok(guestFrame, "Linux server preview should create a browsing context");
+    await guestFrame.waitForSelector("button");
+    await guestFrame.click("button");
+    await guestFrame.waitForFunction(() => document.querySelector("button")?.textContent === "1");
+    const guestLease = await guestElement.evaluate((frame) => frame.dataset.guestPreview);
+
+    await clickLink(page, "Files");
+    await page.waitForSelector(guestFrameSelector, { hidden: true });
+    await clickLink(page, "Preview");
+    const restoredElement = await page.waitForSelector(guestFrameSelector, { visible: true });
+    assert.equal(await restoredElement.evaluate((frame) => frame.dataset.guestPreview), guestLease);
+    const restoredFrame = await restoredElement.contentFrame();
+    assert.ok(restoredFrame, "Linux server preview should retain its browsing context");
+    assert.equal(await restoredFrame.$eval("button", (button) => button.textContent), "1");
+    await restoredFrame.click("button");
+    await restoredFrame.waitForFunction(
+      () => document.querySelector("button")?.textContent === "2",
+    );
+    const stopButton = 'button[aria-label="Stop the preview command"]:enabled';
+    await page.waitForSelector(stopButton);
+    await page.click(stopButton);
+    await page.waitForSelector(guestFrameSelector, { hidden: true });
+    await page.waitForSelector(startButton);
+    const workspaceId = archiveWorkspace.split("/").at(-1);
+    const stopped = await page.evaluate(
+      (id) =>
+        SyntaxisBrowserKernel.execute(
+          id,
+          `
+        test "$(cat preview-stopped.txt)" = stopped && node -e '
+          const server = require("node:net").createServer();
+          server.once("error", () => process.exit(1));
+          server.listen(5173, "127.0.0.1", () => server.close());
+        '
+      `,
+        ),
+      workspaceId,
+    );
+    assert.equal(stopped.exitCode, 0, JSON.stringify(stopped));
+    await page.reload();
+    await page.waitForSelector(startButton);
+    await clickButton(page, "Preview settings");
+    assert.equal(await page.$eval(startCommand, (input) => input.value), "npm run dev");
+    await clickButton(page, "Preview settings");
+  } else {
+    assert.match(
+      await page.$eval("#workspace-main-content", (element) => element.textContent),
+      /needs an isolated preview origin/,
+    );
+  }
+
   stage = "Git initialization";
-  await open("/workspaces/browser/git", "#workspace-main-content");
+  await open(`${archiveWorkspace}/git`, "#workspace-main-content");
   await page.waitForFunction(() => globalThis.SyntaxisBrowserGit?.version === 1, {
     timeout: 30_000,
   });
@@ -378,222 +722,143 @@ try {
     timeout: 30_000,
   });
 
-  stage = "shared routes and bridge versions";
-  const routes = [
-    ["/workspaces/browser/preview", "[aria-label='HTML preview']"],
-    ["/workspaces/browser/ai", "[aria-label='AI assistant']"],
-    ["/workspaces/browser/ai/settings/extensions", "[aria-label='AI settings']"],
-    ["/workspaces/browser/ai/settings/provider-accounts", "[aria-label='AI settings']"],
-  ];
-  for (const [path, ready, bridge] of routes) {
-    await open(path, ready);
-    if (path.endsWith("/extensions")) {
-      const body = await page.$eval("body", (element) => element.innerText);
-      if (!body.includes("This settings surface is not available in the current runtime.")) {
-        throw new Error("Browser AI did not render a safe fallback for an unsupported deep link.");
-      }
+  stage = "Guest Pi RPC and browser notifications";
+  await open(`${archiveWorkspace}/ai`, '[aria-label="AI assistant"]');
+  await page.waitForFunction(() =>
+    [...document.querySelectorAll("button:enabled")].some(
+      (button) => button.textContent.trim() === "New chat",
+    ),
+  );
+  await clickButton(page, "New chat", "button:enabled");
+  await page.waitForSelector("#syntaxis-ai-composer:enabled", { timeout: 120_000 });
+  await page.waitForFunction(() => new URL(location.href).searchParams.has("sessionId"));
+  const conversationUrl = page.url();
+  await page.reload();
+  await page.waitForSelector("#syntaxis-ai-composer:enabled", { timeout: 90_000 });
+  assert.equal(page.url(), conversationUrl);
+  await page.evaluate(async (id) => {
+    const api = SyntaxisBrowserKernel;
+    const connection = await api.connect(id, { id, slug: id, name: "Imported Project" });
+    try {
+      await api.send(connection, { type: "hello", version: 2 });
+      await api.receive(connection);
+      await api.send(connection, {
+        type: "create",
+        name: "Notification smoke",
+        command: "exit 7",
+        size: { columns: 80, rows: 24 },
+      });
+      while ((await api.receive(connection)).type !== "lifecycle") {}
+    } finally {
+      api.disconnect(connection);
     }
-    if (bridge) {
-      await page.waitForFunction(
-        (globalName) => globalThis[globalName]?.version === 1,
-        { timeout: 30_000 },
-        bridge,
-      );
-    }
-  }
-  const providerSettingsBody = await page.$eval("body", (element) => element.innerText);
-  if (!providerSettingsBody.includes("Provider accounts")) {
-    throw new Error("Browser AI settings did not reach the supported provider section.");
-  }
+  }, archiveWorkspace.split("/").at(-1));
+  const notificationBell = 'button[aria-label^="Notifications,"]';
+  await page.waitForSelector(notificationBell);
+  await page.click(notificationBell);
+  await page.waitForFunction(() => document.body.innerText.includes("Notification smoke"));
 
-  stage = "AI provider settings";
-  await page.waitForSelector("#ai-endpoint", { timeout: 30_000 });
-  await setInputValue(page, "#ai-endpoint", "https://provider.invalid/v1/chat/completions");
-  await clickButton(page, "Save endpoint");
-  await page.click('[data-provider-id="custom"] button');
-  await page.waitForSelector('[role="dialog"] input[type="password"]', { timeout: 30_000 });
-  await setInputValue(page, '[role="dialog"] input[type="password"]', "smoke-key");
-  await clickButton(page, "Continue");
+  stage = "cached Recent Projects icons";
+  const archiveActions = 'summary[aria-label="Project actions for Imported Project"]';
+  await open("/", archiveActions);
   await page.waitForFunction(
-    () =>
-      document.querySelector('[role="dialog"]')?.textContent.includes("API key saved in this tab."),
-    { timeout: 30_000 },
-  );
-  await clickButton(page, "Close");
-  await clickButton(page, "General");
-  await page.waitForSelector('#ai-model option[value="custom/"]', { timeout: 30_000 });
-  await page.select("#ai-model", "custom/");
-  await setInputValue(page, "#ai-custom-model", "smoke-model");
-  await clickButton(page, "Save settings");
-  await page.waitForFunction(() => document.body.innerText.includes("AI provider settings saved"), {
-    timeout: 30_000,
-  });
-  stage = "AI conversation startup";
-  await clickButton(page, "Chat");
-  await page.waitForSelector("[aria-label='AI assistant']", { timeout: 30_000 });
-  await clickButton(page, "New chat");
-  await page.waitForSelector("#syntaxis-ai-composer", { timeout: 30_000 });
-  await setTextAreaValue(page, "#syntaxis-ai-composer", "Stream a reply");
-  await page.waitForFunction(
-    () => !document.querySelector('button[aria-label="Send message"]')?.disabled,
-    { timeout: 30_000 },
-  );
-  await page.evaluate(() => {
-    const log = document.querySelector('[role="log"]');
-    globalThis.__syntaxisAiSmokeFrames = [];
-    new MutationObserver(() => {
-      globalThis.__syntaxisAiSmokeFrames.push(log?.innerText ?? "");
-    }).observe(log, { childList: true, characterData: true, subtree: true });
-  });
-  stage = "AI progressive response";
-  await page.click('button[aria-label="Send message"]');
-  await page.waitForFunction(
-    () => document.querySelector('[role="log"]')?.innerText.includes("hello!"),
-    { timeout: 30_000 },
-  );
-  const streamFrames = await page.evaluate(() => globalThis.__syntaxisAiSmokeFrames);
-  if (!streamFrames.some((frame) => frame.includes("hel") && !frame.includes("hello!"))) {
-    throw new Error("Browser AI response did not render a progressive delta before completion.");
-  }
-  if (providerRequests.length !== 1 || providerRequests[0].body.stream !== true) {
-    throw new Error("Browser AI did not make the expected streaming provider request.");
-  }
-  if (providerRequests[0].authorization !== "Bearer smoke-key") {
-    throw new Error("Browser AI did not send the in-memory credential to the selected provider.");
-  }
-
-  stage = "AI message actions and usage";
-  await page.waitForSelector('button[aria-label="Copy response"]', { timeout: 30_000 });
-  if (await page.evaluate(() => matchMedia("(hover: hover)").matches)) {
-    await page.hover("[data-agent-response]");
-  } else {
-    // Headless browsers without hover support reveal actions through keyboard focus.
-    await page.focus('button[aria-label="Copy response"]');
-  }
-  await page.waitForFunction(
-    () => {
-      const button = document.querySelector('button[aria-label="Copy response"]');
-      return button && Number(getComputedStyle(button.parentElement).opacity) === 1;
+    (selector) => {
+      const row = document.querySelector(selector)?.closest("article");
+      const image = row?.querySelector('img[src^="data:image/svg+xml;base64,"]');
+      return image?.naturalWidth > 0 && row.querySelector('[title="Node.js"]');
     },
-    { timeout: 30_000 },
+    {},
+    archiveActions,
   );
-  await page.evaluate(() => {
-    const id = document.querySelector("[data-agent-response]").dataset.agentResponse;
-    window.dispatchEvent(
-      new CustomEvent("syntaxis-ai-read-aloud", {
-        detail: { kind: "availability", available: true },
-      }),
-    );
-    window.dispatchEvent(
-      new CustomEvent("syntaxis-ai-read-aloud", {
-        detail: { kind: "start", id },
-      }),
-    );
-  });
-  await page.waitForSelector('button[aria-label="Stop reading response"]', { timeout: 30_000 });
-  await page.evaluate(() => {
-    const id = document.querySelector("[data-agent-response]").dataset.agentResponse;
-    window.dispatchEvent(
-      new CustomEvent("syntaxis-ai-read-aloud", {
-        detail: { kind: "end", id },
-      }),
-    );
-  });
-  await page.waitForSelector('button[aria-label="Read response aloud"]', { timeout: 30_000 });
-  await page.evaluate(() => {
-    const branch = document.querySelector(
-      'button[aria-label="Edit this prompt and branch from here"]',
-    );
-    if (!branch || branch.closest("article") || branch.textContent.trim()) {
-      throw new Error("The icon-only branch action must sit outside the prompt bubble.");
-    }
-    if (!branch.querySelector(".rotate-180")) {
-      throw new Error("The Split icon must be rotated 180 degrees.");
-    }
-    const header = document.querySelector('[aria-label="AI assistant"] header');
-    if (header?.querySelector('[aria-label="AI settings"], [aria-label="Compact context"]')) {
-      throw new Error("The chat header must not duplicate settings or compaction controls.");
-    }
-    for (const button of document.querySelectorAll(
-      'button[aria-label="Copy response"], form button[aria-label]',
-    )) {
-      if (button.type !== "button" && button.getAttribute("aria-label") !== "Send message") {
-        throw new Error("An icon action must not submit the composer.");
+
+  stage = "browser project data deletion";
+  const archiveSlug = archiveWorkspace.split("/").at(-1);
+  const sessionKey = `syntaxis.files.session.${archiveSlug}`;
+  const draftKey = `syntaxis:ai-draft:${archiveSlug}:deletion-smoke`;
+  const diskName = await page.evaluate(
+    async (sessionKey, draftKey) => {
+      localStorage.setItem(sessionKey, "editor state");
+      localStorage.setItem(draftKey, "unsent draft");
+      const storage = await navigator.storage.getDirectory();
+      const projects = await storage.getDirectoryHandle(".syntaxis-projects");
+      const project = await projects.getDirectoryHandle("Imported Project");
+      const registry = await new Promise((resolve, reject) => {
+        const request = indexedDB.open("syntaxis-unkernel");
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      try {
+        const roots = await new Promise((resolve, reject) => {
+          const request = registry.transaction("roots").objectStore("roots").getAll();
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => reject(request.error);
+        });
+        for (const { id, handle } of roots) {
+          if (await project.isSameEntry(handle)) return id;
+        }
+      } finally {
+        registry.close();
       }
-    }
-  });
-  await page.click('button[aria-label="Session usage"]');
-  await page.waitForSelector("#ai-session-usage-content", { timeout: 30_000 });
-  await page.evaluate(() => {
-    const popup = document.querySelector("#ai-session-usage-content");
-    if (!popup?.textContent.includes("Session usage")) {
-      throw new Error("The session usage popover did not open.");
-    }
-    if (popup.textContent.includes("Compact context")) {
-      throw new Error("Browser chat must not offer unsupported compaction.");
-    }
-  });
-  await page.focus("#ai-session-usage-trigger");
-  await page.keyboard.press("Escape");
-  await page.waitForSelector("#ai-session-usage-content", { hidden: true, timeout: 30_000 });
-
-  stage = "AI cancellation";
-  await setTextAreaValue(page, "#syntaxis-ai-composer", "Cancel me");
-  await page.waitForFunction(
-    () => !document.querySelector('button[aria-label="Send message"]')?.disabled,
-    { timeout: 30_000 },
-  );
-  await page.click('button[aria-label="Send message"]');
-  await waitForProviderRequests(providerRequests, 2);
-  await page.waitForFunction(
-    () => Boolean(document.querySelector('button[aria-label="Cancel response"]')),
-    { timeout: 30_000 },
-  );
-  await page.click('button[aria-label="Cancel response"]');
-  await page.waitForFunction(
-    () => document.body.innerText.includes("The AI request was cancelled."),
-    {
-      timeout: 30_000,
     },
+    sessionKey,
+    draftKey,
   );
-
-  stage = "AI response limit";
-  await setTextAreaValue(page, "#syntaxis-ai-composer", "Exceed limit");
-  await page.waitForFunction(
-    () => !document.querySelector('button[aria-label="Send message"]')?.disabled,
-    { timeout: 30_000 },
+  assert.ok(diskName, "Linux must register the archive project's persistent disk.");
+  assert.ok((await browserDiskBlocks(page, diskName)) > 0);
+  await page.click(archiveActions);
+  await clickButton(page, "Delete…", "details[open] button");
+  await page.waitForSelector('[role="dialog"]');
+  await clickButton(page, "Cancel");
+  await page.waitForSelector('[role="dialog"]', { hidden: true });
+  assert.ok(await page.$(archiveActions));
+  await clickButton(page, "Delete…", "details[open] button");
+  await confirmFileDeletion(page);
+  await page.evaluate(
+    (diskName) =>
+      new Promise((acquired) => {
+        let release;
+        const held = new Promise((resolve) => {
+          release = resolve;
+        });
+        const request = navigator.locks.request(`syntaxis-unkernel:${diskName}`, async () => {
+          acquired();
+          await held;
+        });
+        globalThis.releaseSmokeDiskLock = () => {
+          release();
+          return request;
+        };
+      }),
+    diskName,
   );
-  await page.click('button[aria-label="Send message"]');
-  await waitForProviderRequests(providerRequests, 3);
-  await page.waitForFunction(
-    () => document.body.innerText.includes("The browser AI response limit was reached."),
-    { timeout: 30_000 },
+  await clickButton(page, "Delete files and remove");
+  await page.waitForFunction(() =>
+    document.querySelector('[role="dialog"] [role="alert"]')?.textContent.includes("other tabs"),
   );
-  if (providerRequests.some((request) => request.body.stream !== true)) {
-    throw new Error("A browser AI request did not enable provider streaming.");
-  }
-
-  stage = "AI draft persistence";
-  const previousSession = new URL(page.url()).searchParams.get("sessionId");
-  if (!previousSession) throw new Error("The active conversation was not reflected in the URL.");
-  await setTextAreaValue(page, "#syntaxis-ai-composer", "Keep this unsent draft");
-  await page.waitForFunction(
-    () => !document.querySelector('button[aria-label="Send message"]')?.disabled,
-    { timeout: 30_000 },
+  assert.ok((await browserDiskBlocks(page, diskName)) > 0);
+  await page.evaluate(() => globalThis.releaseSmokeDiskLock());
+  await clickButton(page, "Delete files and remove");
+  await page.waitForSelector(archiveActions, { hidden: true });
+  assert.equal(await browserDiskBlocks(page, diskName), 0);
+  assert.deepEqual(
+    await page.evaluate(
+      async (sessionKey, draftKey) => {
+        const storage = await navigator.storage.getDirectory();
+        const projects = await storage.getDirectoryHandle(".syntaxis-projects");
+        const contents = [];
+        for await (const name of projects.keys()) contents.push(name);
+        return [
+          contents.includes("Imported Project"),
+          contents.includes("Smoke Project"),
+          localStorage.getItem(sessionKey),
+          localStorage.getItem(draftKey),
+        ];
+      },
+      sessionKey,
+      draftKey,
+    ),
+    [false, true, null, null],
   );
-  await page.waitForFunction(
-    (sessionId) =>
-      Object.keys(localStorage).some(
-        (key) =>
-          key.startsWith("syntaxis:ai-draft:") &&
-          key.endsWith(`:${sessionId}`) &&
-          localStorage.getItem(key) === "Keep this unsent draft",
-      ),
-    { timeout: 30_000 },
-    previousSession,
-  );
-  stage = "AI navigation, deletion, and action-menu dismissal";
-  await checkAiNavigation(page, clickButton, clickLink);
 
   if (serverRequests.length > 0) {
     throw new Error(`Browser local flows attempted server APIs:\n${serverRequests.join("\n")}`);
@@ -626,27 +891,53 @@ async function setInputValue(page, selector, value) {
   );
 }
 
-async function setTextAreaValue(page, selector, value) {
-  await page.$eval(
-    selector,
-    (element, next) => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
-      setter?.call(element, next);
-      element.dispatchEvent(new Event("input", { bubbles: true }));
-    },
-    value,
-  );
+async function browserDiskBlocks(page, diskName) {
+  return page.evaluate(async (diskName) => {
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open(`kwdisk:${diskName}-v1`);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      return await new Promise((resolve, reject) => {
+        const request = db.transaction("blocks").objectStore("blocks").count();
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+    } finally {
+      db.close();
+    }
+  }, diskName);
 }
 
-async function clickButton(page, label) {
-  const clicked = await page.evaluate((text) => {
-    const button = [...document.querySelectorAll("button")].find(
-      (candidate) =>
-        (candidate.getAttribute("aria-label") ?? candidate.textContent?.trim()) === text,
-    );
-    button?.click();
-    return Boolean(button);
-  }, label);
+async function confirmFileDeletion(page) {
+  await page.waitForSelector("#remove-workspace-files");
+  await page.click("#remove-workspace-files");
+  const slider = 'input[aria-label="Slide to confirm delete"]';
+  await page.waitForSelector(slider);
+  await page.waitForFunction(() =>
+    [...document.querySelectorAll('[role="dialog"] button')].some(
+      (button) => button.textContent.trim() === "Delete files and remove" && button.disabled,
+    ),
+  );
+  await page.focus(slider);
+  await page.keyboard.press("End");
+  await page.waitForSelector(`${slider}[aria-valuetext="Deletion confirmed"]`);
+}
+
+async function clickButton(page, label, selector = "button") {
+  const clicked = await page.evaluate(
+    (text, selector) => {
+      const button = [...document.querySelectorAll(selector)].find(
+        (candidate) =>
+          (candidate.getAttribute("aria-label") ?? candidate.textContent?.trim()) === text,
+      );
+      button?.click();
+      return Boolean(button);
+    },
+    label,
+    selector,
+  );
   if (!clicked) throw new Error(`Browser action was not rendered: ${label}`);
 }
 
@@ -659,16 +950,6 @@ async function clickLink(page, label) {
     return Boolean(link);
   }, label);
   if (!clicked) throw new Error(`Browser navigation was not rendered: ${label}`);
-}
-
-async function waitForProviderRequests(requests, expected) {
-  const deadline = Date.now() + 30_000;
-  while (requests.length < expected) {
-    if (Date.now() >= deadline) {
-      throw new Error(`Expected ${expected} provider requests, received ${requests.length}.`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
 }
 
 function contentType(path) {

@@ -281,7 +281,7 @@ impl ImageSourceCleanup for BrowserImageCleanup {
     }
 }
 
-fn browser_storage() -> Result<web_sys::Storage, AppError> {
+pub(super) fn browser_storage() -> Result<web_sys::Storage, AppError> {
     web_sys::window()
         .ok_or_else(|| storage_error("A browser window is required for file sessions."))?
         .local_storage()
@@ -298,6 +298,6 @@ fn storage_error(message: &str) -> AppError {
     )
 }
 
-fn session_key(workspace_id: &WorkspaceId) -> String {
+pub(super) fn session_key(workspace_id: &WorkspaceId) -> String {
     format!("syntaxis.files.session.{}", workspace_id.0)
 }

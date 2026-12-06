@@ -31,7 +31,14 @@ impl TerminalTransportPort for BrowserTerminalAdapter {
         workspace: &WorkspaceRecord,
     ) -> Result<Box<dyn TerminalSocket>, AppError> {
         kernel::watch(self.events.clone());
-        let id: String = kernel::request("connect", [&workspace.id.0]).await?;
+        let id: String = kernel::request(
+            "connect",
+            (
+                &workspace.id.0,
+                crate::guest_ai::GuestWorkspace::from(workspace),
+            ),
+        )
+        .await?;
         let events = document::eval(
             r#"
             const id = await dioxus.recv();

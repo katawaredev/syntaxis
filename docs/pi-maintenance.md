@@ -20,7 +20,8 @@ To exercise the repository's pinned CLI locally after `bun install`, use
 | Server process startup and RPC | `crates/agent-host/src/lib.rs`, `protocol.rs` |
 | Pi records, history and model metadata | `crates/agent-host/src/protocol_mapping.rs` |
 | Host SDK resolution, auth and settings | `crates/runtime-remote/src/ai/api/server/management/` |
-| Browser agent loop and model catalog | `crates/runtime-browser/bridge-src/ai/bridge-source.js` |
+| Guest process RPC and session projection | `crates/runtime-browser/bridge-src/terminal/guest-pi.js`, `pi-transport.js`, `pi-mapping.js` |
+| Guest provider account prompts and credential changes | `crates/runtime-browser/bridge-src/terminal/guest-pi-auth.js` |
 | Essentials metadata generator | `scripts/generate-pi-settings.mjs` |
 
 `just build-assets` rebuilds the browser bridge and generates Essentials metadata
@@ -32,8 +33,8 @@ The current pins are Pi 1.7.0. Its `setNotice(key, shown)` API controls cache mi
 cache warming, compaction costs and reasoning drops independently. The server's
 Essentials controls pass both arguments and preserve the remaining notice flags.
 Pi removed install telemetry; do not expose its former setting or send the former
-`PI_TELEMETRY` environment variable. Browser AI continues to use the library loop
-and has no native notice or CLI settings store.
+`PI_TELEMETRY` environment variable. The browser AI panel uses the pinned
+CLI build in unkernel.
 
 The root package overrides pin patched cross-spawn 7.x and Undici 7.x releases
 because upstream packages require older versions exactly. Keep Pi's Undici 8.x
@@ -45,6 +46,8 @@ or change a separately installed host CLI. Review those artifacts on each Pi upd
 
 - Server startup waits for all initial RPC replies. `agent_end` ends a low-level
   run; only `agent_settled` means retries, recovery and queued work have finished.
+Reference checks for the browser library bridge cover the following contracts.
+
 - Browser instructions belong in a named transcript section. Replace/remove it
   when workspace files change without discarding tool results or adding duplicate
   updates. `finishTurn` stops at the completed 20-turn boundary.
@@ -62,13 +65,43 @@ or change a separately installed host CLI. Review those artifacts on each Pi upd
   do not invent timings for old sessions or calls that never executed.
 - Cancelling a batch must record an error result for every tool call, including
   calls that have not started, so the next provider request has a valid transcript.
-- Browser provider factories remain explicit. OAuth, native extensions, MCP and
-  background cache warming belong to the server's full coding agent.
+- Browser library provider factories remain explicit. The native CLI manages
+  supported OAuth flows in both runtimes.
 
 Focused checks live beside the browser bridge and in `tests/pi-integration.test.js`
 (public SDK, production settings mutation and Node RPC startup) and `tests/pi-settings.test.js`
 (Markdown table parsing). They use isolated state and mocked providers, not user
 credentials. See [Testing](testing.md) for commands and the Rust QA approval rule.
+
+### Browser relay provider coverage
+
+Include this review whenever you change the supported Pi version. The standalone
+browser's Linux guest uses Wisp for provider traffic. The local and demo relays
+share the [reviewed provider hosts](../services/wisp/provider-hosts.mjs).
+
+1. After installing the updated locked dependencies, run
+   `bun test tests/wisp-providers.test.js`. The same test runs in CI through
+   `just check`. Review new and removed providers and changes to default model
+   hostnames in the pinned Pi catalog.
+2. Review `dist/providers/` and `dist/auth/oauth/` in the installed
+   `@earendil-works/pi-ai` package for sign-in, token refresh, and model discovery
+   hosts. Record exact public HTTPS hostnames the guest contacts. Authorization
+   pages opened in the user's browser are outside the guest connection. Use the
+   custom-relay entry for providers that require region-specific or
+   deployment-specific hosts, such as Bedrock, Azure OpenAI, and Vertex AI.
+3. Run the provider test again after editing the list. When deploying the public
+   demo, deploy the updated Render relay explicitly, since automatic deployments
+   are disabled. Check TLS through the deployed relay with the browser app's
+   configured origin. This check uses no provider credentials.
+
+   ```sh
+   node scripts/check-wisp-providers.mjs wss://syntaxis-wisp.onrender.com/wisp/ \
+     https://syntaxis.kataware.dev openai-codex xai
+   ```
+
+   Omit provider IDs to check every reviewed hostname. The check verifies the
+   WebSocket, relay policy, and provider TLS handshake. Test OAuth completion
+   and authenticated model requests separately when changing those flows.
 
 ## Deliberate boundaries
 
@@ -80,6 +113,6 @@ gap between a side effect and its checkpoint. Browser persistence cannot keep an
 agent running after the tab closes.
 
 The browser terminal installs the CLI in unkernel from a static toolchain asset.
-Its provider requests use the workspace's configured Wisp relay. Persistent guest
-settings and sessions belong to that CLI. The
-browser AI panel continues to use the library loop and its in-memory credentials.
+The browser AI panel uses the same guest Pi CLI. Its provider requests use the
+workspace's configured Wisp relay, and Pi stores settings and sessions on the
+project's guest disk.

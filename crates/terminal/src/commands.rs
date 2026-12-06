@@ -35,8 +35,38 @@ pub fn package_json_commands(contents: &str, sibling_names: &[String]) -> Vec<Ru
     let source = runner.split_whitespace().next().unwrap_or("package");
     scripts
         .keys()
-        .map(|name| detected(source, name, format!("{runner} {name}")))
+        .filter(|name| {
+            !name.is_empty() && !name.starts_with('-') && !name.chars().any(char::is_control)
+        })
+        .map(|name| {
+            // Script names come from the manifest and are one shell argument.
+            let argument = if name
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || "_:.-".contains(character))
+            {
+                name.clone()
+            } else {
+                format!("'{}'", name.replace('\'', "'\\''"))
+            };
+            detected(source, name, format!("{runner} {argument}"))
+        })
         .collect()
+}
+
+/// Conventional Cargo workspace operations shared by both runtimes.
+pub fn cargo_commands() -> [RunCommand; 4] {
+    [
+        ("check", "cargo check --workspace"),
+        ("test", "cargo test --workspace"),
+        ("clippy", "cargo clippy --workspace --all-targets"),
+        ("build", "cargo build --workspace"),
+    ]
+    .map(|(name, command)| detected("cargo", name, command.to_owned()))
+}
+
+/// Operations for a project with a Django management script.
+pub fn django_commands() -> [RunCommand; 2] {
+    ["runserver", "test"].map(|name| detected("django", name, format!("python manage.py {name}")))
 }
 /// Detect public Just recipes from already-loaded manifest text.
 pub fn justfile_commands(contents: &str) -> Vec<RunCommand> {

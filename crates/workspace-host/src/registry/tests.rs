@@ -2,6 +2,7 @@ use std::{fs, process::Command};
 
 use syntaxis_workspace::{
     ErrorCode, FileSession, WorkspaceRegistry, WorkspaceSection, WorkspaceSession,
+    WorkspaceTechnology,
 };
 use tempfile::tempdir;
 
@@ -20,10 +21,14 @@ fn registry_persists_and_reports_missing_workspaces() {
         .unwrap();
     drop(store);
 
-    let saved: serde_json::Value = serde_json::from_slice(&fs::read(&registry).unwrap()).unwrap();
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(&registry).unwrap()).unwrap();
     assert_eq!(saved["version"], 1);
     assert_eq!(saved["workspaces"][0]["id"], registered.id.0);
     assert!(saved["workspaces"][0].get("availability").is_none());
+    saved["workspaces"][0]["profile"]["technologies"] =
+        serde_json::json!(["retired_runtime", "vite"]);
+    fs::write(&registry, serde_json::to_vec(&saved).unwrap()).unwrap();
 
     let project_path = project.keep();
     fs::remove_dir_all(project_path).unwrap();
@@ -32,6 +37,10 @@ fn registry_persists_and_reports_missing_workspaces() {
     let records = futures_lite::future::block_on(reopened.list()).unwrap();
     assert_eq!(records[0].id, registered.id);
     assert_eq!(records[0].last_section, WorkspaceSection::Git);
+    assert_eq!(
+        records[0].profile.technologies,
+        vec![WorkspaceTechnology::Vite]
+    );
     assert_eq!(
         records[0].availability,
         syntaxis_workspace::WorkspaceAvailability::Checking

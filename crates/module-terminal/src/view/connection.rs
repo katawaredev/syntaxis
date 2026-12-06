@@ -28,6 +28,7 @@ pub(super) struct TerminalConnectionOptions {
     pub requested_session_id: Option<String>,
     pub initializer_label: Option<String>,
     pub on_initializer_finished: Option<EventHandler<bool>>,
+    pub reuse_running: bool,
     pub embedded: bool,
 }
 
@@ -76,6 +77,7 @@ async fn run_connection(
         requested_session_id,
         initializer_label,
         on_initializer_finished,
+        reuse_running,
         embedded,
     } = options;
     let TerminalConnectionState {
@@ -95,6 +97,7 @@ async fn run_connection(
         mut creating_session,
     } = *state;
 
+    let mut initializer_session = None::<SessionId>;
     let mut retry_attempt = 0_u8;
     let mut last_error = String::new();
     'connections: loop {
@@ -203,9 +206,36 @@ async fn run_connection(
                             sessions: available,
                         } => {
                             sessions_loaded.set(true);
+                            if reuse_running
+                                && !initializer_started()
+                                && let Some(session) = available.iter().find(|session| {
+                                    initializer_label.as_deref() == Some(session.name.as_str())
+                                        && matches!(
+                                            session.lifecycle,
+                                            Lifecycle::Running | Lifecycle::Starting
+                                        )
+                                })
+                            {
+                                initializer_session = Some(session.id.clone());
+                                initializer_started.set(true);
+                                pending_command.set(None);
+                            }
                             let start_initializer =
                                 pending_command.read().is_some() && !initializer_started();
-                            let requested = requested_session_id.as_ref().map(SessionId::new);
+                            let requested = initializer_session
+                                .clone()
+                                .or_else(|| requested_session_id.as_ref().map(SessionId::new));
+                            if let Some(session) = initializer_session
+                                .as_ref()
+                                .and_then(|id| available.iter().find(|session| &session.id == id))
+                            {
+                                finish_initializer_if_exited(
+                                    session,
+                                    initializer_session.as_ref(),
+                                    &mut initializer_finished,
+                                    on_initializer_finished,
+                                );
+                            }
                             let selected = choose_active(
                                 &available,
                                 requested.as_ref(),
@@ -217,6 +247,11 @@ async fn run_connection(
                             output.set(None);
                             if start_initializer {
                                 initializer_started.set(true);
+                                let command = if ports.direct_start() {
+                                    pending_command.peek().clone()
+                                } else {
+                                    None
+                                };
                                 let name = initializer_label
                                     .clone()
                                     .unwrap_or_else(|| "Project setup".into());
@@ -224,6 +259,7 @@ async fn run_connection(
                                     .send(ClientMessage::Create {
                                         name: Some(name),
                                         size: TerminalSize::DEFAULT,
+                                        command,
                                     })
                                     .await
                                     .is_err()
@@ -259,6 +295,12 @@ async fn run_connection(
                                 pending.take()
                             };
                             if let Some(command) = command {
+                                if embedded {
+                                    initializer_session = Some(session.id.clone());
+                                    if ports.direct_start() {
+                                        continue;
+                                    }
+                                }
                                 let bytes = command_input(&command, embedded);
                                 if socket
                                     .send(ClientMessage::Write {
@@ -304,23 +346,12 @@ async fn run_connection(
                             }
                         }
                         ServerMessage::Lifecycle { session } => {
-                            if embedded
-                                && initializer_started()
-                                && !initializer_finished()
-                                && pending_command.read().is_none()
-                                && matches!(
-                                    session.lifecycle,
-                                    Lifecycle::Exited | Lifecycle::Failed
-                                )
-                            {
-                                initializer_finished.set(true);
-                                if let Some(on_finished) = on_initializer_finished {
-                                    on_finished.call(
-                                        session.lifecycle == Lifecycle::Exited
-                                            && session.exit_code == Some(0),
-                                    );
-                                }
-                            }
+                            finish_initializer_if_exited(
+                                &session,
+                                initializer_session.as_ref(),
+                                &mut initializer_finished,
+                                on_initializer_finished,
+                            );
                             upsert_session(&mut sessions, session);
                         }
                         ServerMessage::Closed { session_id } => {
@@ -435,6 +466,24 @@ async fn run_connection(
                     }
                 }
             }
+        }
+    }
+}
+
+fn finish_initializer_if_exited(
+    session: &SessionSummary,
+    initializer: Option<&SessionId>,
+    finished: &mut Signal<bool>,
+    on_finished: Option<EventHandler<bool>>,
+) {
+    if initializer == Some(&session.id)
+        && !finished()
+        && matches!(session.lifecycle, Lifecycle::Exited | Lifecycle::Failed)
+    {
+        finished.set(true);
+        if let Some(on_finished) = on_finished {
+            on_finished
+                .call(session.lifecycle == Lifecycle::Exited && session.exit_code == Some(0));
         }
     }
 }

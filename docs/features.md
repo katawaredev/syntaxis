@@ -48,7 +48,7 @@ toggle.
 Code intelligence starts only while enabled for a supported document. Syntaxis runs at most one
 primary language server and one project-specific supplementary server for the active file.
 
-Supported project types include Rust, JavaScript, TypeScript, Deno, Python, Go, HTML, CSS/SCSS, JSON,
+Supported project types include Rust, JavaScript, TypeScript, Python, Go, HTML, CSS/SCSS, JSON,
 YAML, TOML, shell, Terraform, PHP, Ruby, Vue, Svelte, and Astro. Tailwind can run as a supplementary
 server when detected.
 
@@ -101,7 +101,7 @@ server-side policy remain the responsibility of the Git provider.
 
 ## Preview
 
-Preview can connect to either a runtime port or an HTTP(S) origin reachable from the runtime. On
+In the server app, Preview connects to a runtime port or an HTTP(S) origin reachable from the runtime. On
 Linux, Syntaxis suggests listening HTTP processes whose working directory is inside the current
 workspace.
 
@@ -118,6 +118,15 @@ while it remains active.
 
 When you access Syntaxis through an HTTPS domain, both private previews and share
 links need wildcard DNS and TLS. See [Application previews](deployment.md#application-previews).
+
+When the browser deployment configures an isolated preview origin, Preview can
+start and stop web servers in the Linux guest and connect to their ports over
+HTTP. The page stays connected while you switch modules within the workspace. See
+[Linux server preview](../apps/browser/README.md#linux-server-preview).
+
+To inspect an HTML document, open it in Files and select **Show HTML preview**.
+The editor renders the current buffer in a sandbox, including unsaved changes.
+Select **Show HTML source** to return to editing.
 
 ## Pi integration
 

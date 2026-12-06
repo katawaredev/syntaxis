@@ -11,21 +11,74 @@ in Termux or on a remote HTTPS server.
 | Adapter | `crates/runtime-remote` and host crates | `crates/runtime-browser` and browser crates |
 | Launch | `just serve-server` | `just serve-browser` |
 | Workspace | Ordinary server directories | Browser-private storage or an explicitly selected local directory |
-| Terminal | Native server processes | unkernel Linux PTYs and processes, live `/workspace` mount, Git included, configurable guest networking |
-| Preview | HTTP and WebSocket gateway for dev servers | Sandboxed static HTML and local assets |
+| New projects | Exposed server directory and managed templates where available | Named projects in browser storage or a selected device folder, with templates running in unkernel |
+| Terminal | Native server processes and project commands | unkernel Linux PTYs, detected project commands, live `/workspace` mount, per-project Linux `node_modules`, guest networking in workspace Settings |
+| Preview | HTTP and WebSocket gateway for dev servers | [Guest HTTP preview](../apps/browser/README.md#linux-server-preview) on an isolated origin |
 | Language servers | Native server processes | Installed guest processes over local stdio |
-| AI | Pi coding-agent process over RPC | Pi browser libraries in the AI panel and the Pi CLI on demand in the Linux terminal |
-| Provider login | Pi-managed API keys and supported OAuth/subscriptions | AI panel API keys in app memory; terminal Pi manages its own providers |
-| AI state | Pi server sessions/configuration | AI panel state resets on reload; terminal Pi state persists in the guest |
-| AI panel resources | Project and global Pi instructions, skills, prompts, extensions | Workspace Markdown instructions, skills, and templates |
-| Model availability | Server Pi snapshot; not necessarily live provider discovery | Bundled Pi catalog filtered to configured keys, plus cached OpenRouter account availability, limits, and prices |
-| Skill discovery | Server-side skills.sh search; leaderboard requires configuration | External skills.sh link; its current search API lacks browser CORS permission |
+| AI | Pi coding-agent process over RPC | Native Pi in unkernel over RPC in the shared chat UI |
+| Provider login | Provider accounts with Pi-managed API keys and subscriptions | Shared Provider accounts with Pi-managed credentials in the guest |
+| AI state | Pi server sessions/configuration | Pi sessions and settings on each project's guest disk |
+| AI resources and models | Server Pi runtime | Guest Pi runtime |
+| Notifications | Server session events | Guest terminal and Pi events in the current tab |
 
-Reloading the browser app ends terminal processes and clears AI panel credentials
-and chats. Workspace files and the Linux guest disk persist separately. Guest
-language servers connect directly to the editor over stdio.
+In both runtimes, **Files → Show HTML preview** renders the current editor buffer,
+including unsaved changes. The sandbox blocks scripts and network resources.
+Styles in the document and embedded data images work in this view.
+
+Browser dev-server previews keep their live page and connection when switching
+modules in the same workspace. Leaving the workspace or reloading the browser app
+ends the connection. The server app restores its active server connection when
+returning to Preview and loads the page again.
+
+Both runtimes can start and stop preview commands. Browser Preview saves its
+commands and guest port per workspace in browser storage and runs commands in
+the Linux guest. Reloading the browser ends the guest process.
+
+Reloading the browser app ends terminal and Pi processes. Workspace files and
+the Linux guest disk persist separately. Guest language servers connect directly
+to the editor over stdio.
 See [Browser AI](browser-ai.md) for file tools, model discovery, and Markdown
-resources. The [unkernel guide](browser-unkernel.md) covers the Linux guest.
+resources. Browser Codex device sign-in retries transient connection failures
+while checking for approval in the guest. The [unkernel guide](browser-unkernel.md)
+covers the Linux guest.
+
+The standalone browser app's **New Project** action defaults to private browser
+storage. Open Syntaxis directly in a browser with a writable directory picker,
+such as Chrome or Edge, over HTTPS or on localhost to enable **Choose folder**.
+The destination row shows the selected parent before creation. Selecting
+`Projects` as the parent for `my-app` creates
+`Projects/my-app` and opens that child as the workspace. The browser origin
+receives a grant for the selected parent. Syntaxis mounts and saves only the
+child handle for the project, and the browser may ask to renew access when the
+project is reopened from **Recent projects**. Clearing site data removes
+private projects and saved handles. Projects created on the device remain in their
+local folders.
+
+The browser's Recent Projects icons come from cached project images and technology
+markers. The browser refreshes this metadata in the background when you open a
+project. Home uses the local cache, and Recents keeps project initials when an
+image is unavailable. The browser does not scan projects for language percentages.
+
+Recent projects reopen the last visited module. **Open Workspace** lists
+projects removed from Recent. Select a saved project
+and open it to add it back to **Recent projects**. **Open folder** saves the
+selected folder's handle and reuses its project entry if it was already saved.
+After reload or browser restart, choose **Reconnect folder** if the browser
+requires renewed permission. **Delete…** opens the same removal dialog as the
+server app. **Remove workspace** hides the entry and preserves its files and
+workspace link.
+Select **Also delete project files** and slide to confirm to delete the project
+folder and clear its Linux guest disk, editor session, and AI drafts. For device
+folders, this requires a browser that supports deleting a picked folder through
+its handle and grants write access. Close any Linux terminal for that project
+in another tab before deleting its files.
+
+**Open Workspace** offers **Choose ZIP archive** beside the saved list, including
+when the writable directory picker is available. If the browser rejects a
+protected folder, choose a project subfolder or import a ZIP of the source files.
+When the writable picker is unavailable, the **New Project** destination row
+also offers ZIP import. Importing creates a named project in private browser
+storage and adds it to **Recent projects**.
 
 ## Rules for changes
 
@@ -98,7 +151,7 @@ Local workflows. See [Android setup, releases, and acceptance](../apps/Android/R
 | Command | Meaning |
 | --- | --- |
 | `just serve-server [host] [port]` | Server-backed web development; loopback defaults, no debug login on loopback |
-| `just serve-browser [host] [port]` | Standalone browser development; loopback defaults |
+| `just serve-browser [host] [port]` | Standalone browser development with a local Wisp relay on loopback |
 | `just serve-lan [port] [host]` | LAN debug server; configured password required, otherwise warns and bypasses login; defaults to all IPv4 interfaces |
 | `just serve-server-platform [platform] [host] [port]` | Explicit advanced server-backed Dioxus platform selection |
 | `just serve-desktop`, `just serve-mobile` | Existing server-package desktop/mobile launch targets |
@@ -106,6 +159,10 @@ Local workflows. See [Android setup, releases, and acceptance](../apps/Android/R
 `just server`, `just browser`, and `just lan` are aliases for the corresponding
 `serve-*` recipes. Use the explicit names in documentation and automation.
 Dioxus's `web` platform selects a compilation target. The package selects the runtime.
+
+`serve-browser` starts a local Wisp relay for guest networking and an isolated
+preview host for guest HTTP servers. Browser sessions opened on loopback use
+these by default. Both stop when the dev server exits.
 
 `serve-lan` explicitly enables login when `SYNTAXIS_PASSWORD_HASH` is nonempty,
 even if the environment requests an auth bypass. An invalid configured hash fails
@@ -130,10 +187,14 @@ both send COOP `same-origin` and COEP `require-corp`. Configure equivalent
 headers on other hosts. The terminal reports an error when the browser or
 deployment lacks this support.
 
-Guest networking defaults off on builds without a deployment relay. The browser
-terminal cog stores a Wisp relay choice in the browser. Existing workspaces can
-also select a relay through `.syntaxis/unkernel.json`. Deployments that configure
+Guest networking defaults off on builds without a deployment relay. The browser settings cog on Home and in workspaces stores a Wisp relay choice
+in the browser. Existing workspaces can
+also select a relay through `.syntaxis/unkernel.json`. Clearing the browser
+setting restores the workspace or launcher default. Deployments that configure
 a separately hosted demo relay give visitors guest networking by default.
+The local and demo relays use the same
+[reviewed Pi provider hosts](../services/wisp/provider-hosts.mjs). Review this
+list on each [Pi upgrade](pi-maintenance.md#browser-relay-provider-coverage).
 Static hosting serves the default Git and optional Node.js, Python and Pi
 package archives. Guest package managers use the configured relay for network requests.
 The Vercel build injects Web Analytics only into the browser deployment artifact
@@ -142,7 +203,12 @@ Ordinary browser builds and the server app have no analytics integration.
 
 ## Browser Git
 
-The browser Git toolbar keeps Connection in the synchronization button's menu;
+**Open Git URL** uses the same destination row. It defaults to private browser
+storage. Choosing a parent folder directs the clone to a new child in that
+folder. Recent projects stores the child handle.
+
+Home and workspace settings provide Git Connection. The Git toolbar also
+keeps Connection in the synchronization button's menu;
 Add remote remains the default when no remote exists. Connection configures the
 browser identity and network credentials separately from the server runtime.
 Vercel deployments route GitHub HTTPS toolbar traffic through a same-origin

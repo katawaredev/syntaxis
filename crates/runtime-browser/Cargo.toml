@@ -25,7 +25,7 @@ syntaxis-workspace = { path = "../workspace" }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 futures = "0.3.34"
 syntaxis-editor = { path = "../editor" }
-base64 = "0.23.1"
+syntaxis-notifications = { path = "../notifications" }
 js-sys = "0.3.107"
 syntaxis-workspace-browser = { path = "../workspace-browser" }
 wasm-bindgen = "0.2.130"
@@ -36,6 +36,8 @@ web-sys = { version = "0.3.107", features = [
   "Clipboard",
   "Blob",
   "BlobPropertyBag",
+  "FileSystemDirectoryHandle",
+  "FileSystemHandle",
   "Navigator",
   "Storage",
   "Url",

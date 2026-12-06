@@ -21,15 +21,17 @@ use syntaxis_workspace::{
     WorkspaceIconSymbol, WorkspaceId, WorkspaceProfile, WorkspaceRecord, WorkspaceSection,
 };
 use syntaxis_workspace_browser::{
-    OpfsWorkspaceFiles, SavedDirectory, local_directory_picker_supported, restore_local_directory,
-    select_local_directory, set_private_workspace,
+    BrowserProject, OpfsWorkspaceFiles, ProjectEntry, SavedDirectory, create_project_with_entries,
+    local_directory_picker_supported, open_local_project, restore_local_directory,
+    set_private_workspace,
 };
 
 use crate::bridge::{BrowserBridge, ensure_bridge};
+use crate::workspaces::registered_workspace;
 
 const MAX_ARCHIVE_FILES: usize = 10_000;
 const MAX_ARCHIVE_FILE_BYTES: u64 = 8 * 1024 * 1024;
-const MAX_ARCHIVE_WORKSPACE_BYTES: u64 = 32 * 1024 * 1024;
+pub(super) const MAX_ARCHIVE_WORKSPACE_BYTES: u64 = 32 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct BrowserWorkspaceTransfer {
@@ -93,46 +95,7 @@ impl WorkspaceTransferPort for BrowserWorkspaceTransfer {
         bytes: Vec<u8>,
     ) -> Result<TransferSummary, AppError> {
         let generation = self.begin();
-        if bytes.len() as u64 > MAX_ARCHIVE_WORKSPACE_BYTES {
-            return Err(transfer_error(
-                AppErrorCode::TooLarge,
-                "The ZIP file exceeds the 32 MiB limit.",
-            ));
-        }
-        ensure_bridge(BrowserBridge::Archive)
-            .await
-            .map_err(|message| transfer_error(AppErrorCode::Offline, message))?;
-        let mut eval = document::eval(
-            r#"
-            const bytes = await dioxus.recv();
-            const bridge = globalThis.SyntaxisBrowserArchive;
-            if (!bridge || bridge.version !== 1) {
-              await dioxus.send({
-                ok: false,
-                unavailable: true,
-                error: "The ZIP archive bridge is unavailable or incompatible.",
-              });
-            } else {
-              try {
-                await dioxus.send({ ok: true, value: bridge.importZip(bytes) });
-              } catch (error) {
-                await dioxus.send({ ok: false, error: error?.message ?? String(error) });
-              }
-            }
-        "#,
-        );
-        eval.send(bytes)
-            .map_err(|error| transfer_error(AppErrorCode::Internal, error.to_string()))?;
-        let response = eval
-            .recv::<ArchiveBridgeResponse<Vec<ArchiveEntry>>>()
-            .await
-            .map_err(|error| {
-                transfer_error(
-                    AppErrorCode::Internal,
-                    format!("The ZIP archive bridge returned invalid data: {error}"),
-                )
-            })?;
-        let entries = archive_bridge_result(response, AppErrorCode::InvalidInput)?;
+        let entries = read_archive(bytes).await?;
         self.check(generation)?;
         let applied = apply_archive_entries(
             &OpfsWorkspaceFiles,
@@ -205,6 +168,59 @@ impl WorkspaceTransferPort for BrowserWorkspaceTransfer {
             bytes,
         })
     }
+}
+
+pub(super) async fn create_archive_project(
+    name: &str,
+    bytes: Vec<u8>,
+) -> Result<BrowserProject, AppError> {
+    let (entries, _) = normalize_archive_entries(read_archive(bytes).await?)?;
+    create_project_with_entries(name, entries)
+        .await
+        .map_err(AppError::from)
+}
+
+async fn read_archive(bytes: Vec<u8>) -> Result<Vec<ArchiveEntry>, AppError> {
+    if bytes.len() as u64 > MAX_ARCHIVE_WORKSPACE_BYTES {
+        return Err(transfer_error(
+            AppErrorCode::TooLarge,
+            "The ZIP file exceeds the 32 MiB limit.",
+        ));
+    }
+    ensure_bridge(BrowserBridge::Archive)
+        .await
+        .map_err(|message| transfer_error(AppErrorCode::Offline, message))?;
+    let mut eval = document::eval(
+        r#"
+        const bytes = await dioxus.recv();
+        const bridge = globalThis.SyntaxisBrowserArchive;
+        if (!bridge || bridge.version !== 1) {
+          await dioxus.send({
+            ok: false,
+            unavailable: true,
+            error: "The ZIP archive bridge is unavailable or incompatible.",
+          });
+        } else {
+          try {
+            await dioxus.send({ ok: true, value: bridge.importZip(bytes) });
+          } catch (error) {
+            await dioxus.send({ ok: false, error: error?.message ?? String(error) });
+          }
+        }
+    "#,
+    );
+    eval.send(bytes)
+        .map_err(|error| transfer_error(AppErrorCode::Internal, error.to_string()))?;
+    let response = eval
+        .recv::<ArchiveBridgeResponse<Vec<ArchiveEntry>>>()
+        .await
+        .map_err(|error| {
+            transfer_error(
+                AppErrorCode::Internal,
+                format!("The ZIP archive bridge returned invalid data: {error}"),
+            )
+        })?;
+    archive_bridge_result(response, AppErrorCode::InvalidInput)
 }
 
 async fn collect_archive_entries(
@@ -285,11 +301,13 @@ impl LocalFolderPermissionPort for BrowserWorkspaceTransfer {
     }
 
     async fn select(&self) -> Result<WorkspaceRecord, AppError> {
-        let selected = select_local_directory().await.map_err(AppError::from)?;
-        Ok(browser_workspace(
-            slug_for_project(&selected.name),
-            selected.name,
-        ))
+        open_local_project()
+            .await
+            .map_err(AppError::from)?
+            .map(registered_workspace)
+            .ok_or_else(|| {
+                transfer_error(AppErrorCode::Cancelled, "Folder selection was cancelled.")
+            })
     }
 
     async fn restore(&self, request_access: bool) -> Result<LocalFolderAccess, AppError> {
@@ -311,13 +329,9 @@ impl LocalFolderPermissionPort for BrowserWorkspaceTransfer {
     }
 }
 
-async fn apply_archive_entries(
-    files: &OpfsWorkspaceFiles,
-    workspace: &WorkspaceRecord,
+fn normalize_archive_entries(
     entries: Vec<ArchiveEntry>,
-    cancellation: &AtomicU64,
-    generation: u64,
-) -> Result<TransferSummary, AppError> {
+) -> Result<(Vec<ProjectEntry>, u64), AppError> {
     if entries.len() > MAX_ARCHIVE_FILES {
         return Err(transfer_error(
             AppErrorCode::TooLarge,
@@ -328,7 +342,6 @@ async fn apply_archive_entries(
     let mut normalized = Vec::with_capacity(entries.len());
     let mut total_bytes = 0_u64;
     for entry in entries {
-        check_generation(cancellation, generation)?;
         let path =
             RelativePath::try_from(entry.path.trim_end_matches('/').to_owned()).map_err(|_| {
                 transfer_error(
@@ -356,40 +369,55 @@ async fn apply_archive_entries(
             ));
         }
         total_bytes = total_bytes.saturating_add(size);
-        normalized.push((path, entry.directory, entry.content));
+        normalized.push(ProjectEntry {
+            path,
+            content: (!entry.directory).then_some(entry.content),
+        });
     }
-    normalized.sort_by_key(|(path, directory, _)| {
+    normalized.sort_by_key(|entry| {
         (
-            if *directory { 0 } else { 1 },
-            path.as_str().matches('/').count(),
+            entry.content.is_some(),
+            entry.path.as_str().matches('/').count(),
         )
     });
-    for (path, _, _) in &normalized {
+    Ok((normalized, total_bytes))
+}
+
+async fn apply_archive_entries(
+    files: &OpfsWorkspaceFiles,
+    workspace: &WorkspaceRecord,
+    entries: Vec<ArchiveEntry>,
+    cancellation: &AtomicU64,
+    generation: u64,
+) -> Result<TransferSummary, AppError> {
+    check_generation(cancellation, generation)?;
+    let (entries, total_bytes) = normalize_archive_entries(entries)?;
+    for entry in &entries {
         check_generation(cancellation, generation)?;
-        if files.stat(workspace, path).await.is_ok() {
+        if files.stat(workspace, &entry.path).await.is_ok() {
             return Err(transfer_error(
                 AppErrorCode::Conflict,
-                format!("The destination already exists: {}", path.as_str()),
+                format!("The destination already exists: {}", entry.path.as_str()),
             ));
         }
     }
-    for (path, directory, content) in &normalized {
+    for entry in &entries {
         check_generation(cancellation, generation)?;
-        ensure_parent(files, workspace, path).await?;
-        if *directory {
+        ensure_parent(files, workspace, &entry.path).await?;
+        if let Some(content) = &entry.content {
             files
-                .create_directory(workspace, path)
+                .write_binary(workspace, &entry.path, content, MAX_ARCHIVE_FILE_BYTES)
                 .await
                 .map_err(AppError::from)?;
         } else {
             files
-                .write_binary(workspace, path, content, MAX_ARCHIVE_FILE_BYTES)
+                .create_directory(workspace, &entry.path)
                 .await
                 .map_err(AppError::from)?;
         }
     }
     Ok(TransferSummary {
-        entries: normalized.len(),
+        entries: entries.len(),
         bytes: total_bytes,
     })
 }
@@ -457,25 +485,6 @@ fn browser_workspace(slug: String, name: String) -> WorkspaceRecord {
         last_opened_unix_ms: 0,
         last_section: WorkspaceSection::Files,
         availability: WorkspaceAvailability::Available,
-    }
-}
-
-fn slug_for_project(name: &str) -> String {
-    let slug = name
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() {
-                character.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .collect::<String>();
-    let slug = slug.trim_matches('-');
-    if slug.is_empty() {
-        "browser".into()
-    } else {
-        slug.into()
     }
 }
 

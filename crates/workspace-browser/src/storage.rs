@@ -1,17 +1,21 @@
 use crate::opfs::browser_error;
-use js_sys::{Function, Promise};
+use js_sys::{Array, Function, Promise};
 use std::{cell::RefCell, rc::Rc};
 use syntaxis_workspace::{WorkspaceError, WorkspaceResult};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
-    FileSystemDirectoryHandle, IdbDatabase, IdbOpenDbRequest, IdbRequest, IdbTransactionMode,
+    FileSystemDirectoryHandle, IdbDatabase, IdbObjectStore, IdbOpenDbRequest, IdbRequest,
+    IdbTransactionMode,
 };
 const DATABASE: &str = "syntaxis-browser";
 const STORE: &str = "workspace-handles";
 const LOCAL_ROOT_KEY: &str = "local-root";
+const PROJECT_DATABASE: &str = "syntaxis-browser-projects";
+const PROJECT_STORE: &str = "projects";
+
 pub(crate) async fn load_directory() -> WorkspaceResult<Option<FileSystemDirectoryHandle>> {
-    let database = open_database().await?;
+    let database = open_database(DATABASE, STORE).await?;
     let transaction = database
         .transaction_with_str(STORE)
         .map_err(|error| browser_error("Could not read saved folder access", error))?;
@@ -21,6 +25,7 @@ pub(crate) async fn load_directory() -> WorkspaceResult<Option<FileSystemDirecto
     let request = store
         .get(&JsValue::from_str(LOCAL_ROOT_KEY))
         .map_err(|error| browser_error("Could not read saved folder access", error))?;
+    database.close();
     let value = await_request(request, "Could not read saved folder access").await?;
     if value.is_undefined() {
         Ok(None)
@@ -29,7 +34,7 @@ pub(crate) async fn load_directory() -> WorkspaceResult<Option<FileSystemDirecto
     }
 }
 pub(crate) async fn save_directory(directory: &FileSystemDirectoryHandle) -> WorkspaceResult<()> {
-    let database = open_database().await?;
+    let database = open_database(DATABASE, STORE).await?;
     let transaction = database
         .transaction_with_str_and_mode(STORE, IdbTransactionMode::Readwrite)
         .map_err(|error| browser_error("Could not remember folder access", error))?;
@@ -39,23 +44,108 @@ pub(crate) async fn save_directory(directory: &FileSystemDirectoryHandle) -> Wor
     let request = store
         .put_with_key(directory.as_ref(), &JsValue::from_str(LOCAL_ROOT_KEY))
         .map_err(|error| browser_error("Could not remember folder access", error))?;
+    database.close();
     await_request(request, "Could not remember folder access").await?;
     Ok(())
 }
-async fn open_database() -> WorkspaceResult<IdbDatabase> {
+
+pub(crate) async fn clear_saved_directory() -> WorkspaceResult<()> {
+    let database = open_database(DATABASE, STORE).await?;
+    let request = (|| {
+        database
+            .transaction_with_str_and_mode(STORE, IdbTransactionMode::Readwrite)?
+            .object_store(STORE)?
+            .delete(&JsValue::from_str(LOCAL_ROOT_KEY))
+    })();
+    database.close();
+    let context = "Could not clear the previous saved folder";
+    await_request(
+        request.map_err(|error| browser_error(context, error))?,
+        context,
+    )
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn read_project(slug: &str) -> WorkspaceResult<JsValue> {
+    let database = open_database(PROJECT_DATABASE, PROJECT_STORE).await?;
+    let request = (|| {
+        database
+            .transaction_with_str(PROJECT_STORE)?
+            .object_store(PROJECT_STORE)?
+            .get(&JsValue::from_str(slug))
+    })();
+    database.close();
+    let request = request.map_err(|error| browser_error("Could not reopen the project", error))?;
+    await_request(request, "Could not reopen the project").await
+}
+
+pub(crate) async fn read_projects() -> WorkspaceResult<Array> {
+    let database = open_database(PROJECT_DATABASE, PROJECT_STORE).await?;
+    let request = (|| {
+        database
+            .transaction_with_str(PROJECT_STORE)?
+            .object_store(PROJECT_STORE)?
+            .get_all()
+    })();
+    database.close();
+    let context = "Could not list browser projects";
+    let request = request.map_err(|error| browser_error(context, error))?;
+    let projects = await_request(request, context).await?;
+    Ok(projects.unchecked_into())
+}
+
+pub(crate) async fn add_project(slug: &str, record: &Array) -> WorkspaceResult<()> {
+    write_project_store("Could not remember the browser project", |store| {
+        store.add_with_key(record.as_ref(), &JsValue::from_str(slug))
+    })
+    .await
+}
+
+pub(crate) async fn delete_project_record(slug: &str) -> WorkspaceResult<()> {
+    write_project_store("Could not remove the saved browser project", |store| {
+        store.delete(&JsValue::from_str(slug))
+    })
+    .await
+}
+
+async fn write_project_store(
+    context: &str,
+    update: impl FnOnce(IdbObjectStore) -> Result<IdbRequest, JsValue>,
+) -> WorkspaceResult<()> {
+    let database = open_database(PROJECT_DATABASE, PROJECT_STORE).await?;
+    let result = (|| {
+        let transaction =
+            database.transaction_with_str_and_mode(PROJECT_STORE, IdbTransactionMode::Readwrite)?;
+        update(transaction.object_store(PROJECT_STORE)?)?;
+        let committed = Promise::new(&mut |resolve, reject| {
+            transaction.set_oncomplete(Some(resolve.unchecked_ref()));
+            transaction.set_onabort(Some(reject.unchecked_ref()));
+        });
+        Ok::<_, JsValue>(committed)
+    })();
+    database.close();
+    let committed = result.map_err(|error| browser_error(context, error))?;
+    JsFuture::from(committed)
+        .await
+        .map_err(|error| browser_error(context, error))?;
+    Ok(())
+}
+
+async fn open_database(name: &str, store: &'static str) -> WorkspaceResult<IdbDatabase> {
     let window = web_sys::window().ok_or_else(WorkspaceError::internal)?;
     let factory = window
         .indexed_db()
         .map_err(|error| browser_error("IndexedDB is unavailable", error))?
         .ok_or_else(|| browser_error("IndexedDB is unavailable", JsValue::UNDEFINED))?;
     let request = factory
-        .open_with_u32(DATABASE, 1)
+        .open_with_u32(name, 1)
         .map_err(|error| browser_error("Could not open browser settings", error))?;
-    install_upgrade_handler(&request);
+    install_upgrade_handler(&request, store);
     let value = await_request(request.unchecked_into(), "Could not open browser settings").await?;
     Ok(value.unchecked_into())
 }
-fn install_upgrade_handler(request: &IdbOpenDbRequest) {
+fn install_upgrade_handler(request: &IdbOpenDbRequest, store: &'static str) {
     let upgrade_request = request.clone();
     let cleanup_request = request.clone();
     let callback_slot = Rc::new(RefCell::new(None::<Closure<dyn FnMut()>>));
@@ -63,7 +153,7 @@ fn install_upgrade_handler(request: &IdbOpenDbRequest) {
     let callback = Closure::wrap(Box::new(move || {
         if let Ok(value) = upgrade_request.unchecked_ref::<IdbRequest>().result() {
             let database = value.unchecked_into::<IdbDatabase>();
-            let _result = database.create_object_store(STORE);
+            let _result = database.create_object_store(store);
         }
         cleanup_request.set_onupgradeneeded(None);
         let _ = callback_slot_for_handler.borrow_mut().take();

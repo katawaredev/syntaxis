@@ -10,8 +10,8 @@ use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
     Blob, File, FileSystemDirectoryHandle, FileSystemFileHandle, FileSystemGetDirectoryOptions,
-    FileSystemGetFileOptions, FileSystemHandle, FileSystemHandleKind, FileSystemWritableFileStream,
-    WritableStream,
+    FileSystemGetFileOptions, FileSystemHandle, FileSystemHandleKind, FileSystemRemoveOptions,
+    FileSystemWritableFileStream, WritableStream,
 };
 thread_local! {
     static LOCAL_ROOT: RefCell<Option<FileSystemDirectoryHandle>> = const {
@@ -19,12 +19,16 @@ thread_local! {
     };
 }
 const ACTIVE_ROOT_PROPERTY: &str = "__SYNTAXIS_BROWSER_WORKSPACE_ROOT__";
+const PRIVATE_REPOSITORIES: &str = ".syntaxis-repositories";
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(extends = web_sys::Window, js_name = Window)]
     type DirectoryPickerWindow;
     #[wasm_bindgen(catch, method, js_name = showDirectoryPicker)]
-    fn show_directory_picker(window: &DirectoryPickerWindow) -> Result<Promise, JsValue>;
+    fn show_directory_picker(
+        window: &DirectoryPickerWindow,
+        options: &JsValue,
+    ) -> Result<Promise, JsValue>;
     #[wasm_bindgen(extends = FileSystemHandle, js_name = FileSystemHandle)]
     type PermissionFileSystemHandle;
     #[wasm_bindgen(catch, method, js_name = queryPermission)]
@@ -36,6 +40,11 @@ extern "C" {
     fn request_permission(
         handle: &PermissionFileSystemHandle,
         descriptor: &JsValue,
+    ) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(catch, method, js_name = remove)]
+    fn remove_handle(
+        handle: &PermissionFileSystemHandle,
+        options: &FileSystemRemoveOptions,
     ) -> Result<Promise, JsValue>;
 }
 /// State of a local directory handle restored from browser storage.
@@ -70,6 +79,38 @@ pub fn local_directory_picker_supported() -> bool {
             .is_ok_and(|value| value.is_function())
     })
 }
+
+/// Reports whether the browser can delete a picked folder using its own handle.
+#[must_use]
+pub fn local_directory_removal_supported() -> bool {
+    Reflect::get(&js_sys::global(), &JsValue::from_str("FileSystemHandle"))
+        .and_then(|constructor| Reflect::get(&constructor, &JsValue::from_str("prototype")))
+        .and_then(|prototype| Reflect::get(&prototype, &JsValue::from_str("remove")))
+        .is_ok_and(|remove| remove.is_function())
+}
+
+pub(crate) async fn remove_local_directory(
+    directory: &FileSystemDirectoryHandle,
+) -> WorkspaceResult<()> {
+    let context = "Could not delete the device folder";
+    let handle = directory.unchecked_ref::<PermissionFileSystemHandle>();
+    let options = FileSystemRemoveOptions::new();
+    options.set_recursive(true);
+    let removal = handle
+        .remove_handle(&options)
+        .map_err(|error| browser_error(context, error))?;
+    match JsFuture::from(removal).await {
+        Ok(_) => Ok(()),
+        Err(error) => {
+            let error = browser_error(context, error);
+            if error.code == ErrorCode::NotFound {
+                Ok(())
+            } else {
+                Err(error)
+            }
+        }
+    }
+}
 /// Prompts for a local directory and makes it the active workspace root.
 ///
 /// The browser call is made directly through a Rust `wasm-bindgen` declaration;
@@ -80,15 +121,9 @@ pub fn local_directory_picker_supported() -> bool {
 /// Returns an unavailable error when the picker is unsupported, rejected, or
 /// dismissed by the user.
 pub async fn select_local_directory() -> WorkspaceResult<SelectedDirectory> {
-    let window = web_sys::window().ok_or_else(|| not_available("A browser window is required."))?;
-    let promise = window
-        .unchecked_ref::<DirectoryPickerWindow>()
-        .show_directory_picker()
-        .map_err(|error| browser_error("Could not open the folder picker", error))?;
-    let value = JsFuture::from(promise)
-        .await
-        .map_err(|error| browser_error("Folder selection was cancelled", error))?;
-    let directory = value.unchecked_into::<FileSystemDirectoryHandle>();
+    let directory = pick_directory(false)
+        .await?
+        .ok_or_else(|| not_available("Folder selection was cancelled."))?;
     let name = directory.unchecked_ref::<FileSystemHandle>().name();
     let persistence_warning = save_directory(&directory).await.err().map(|error| {
         format!(
@@ -101,6 +136,34 @@ pub async fn select_local_directory() -> WorkspaceResult<SelectedDirectory> {
         name,
         persistence_warning,
     })
+}
+
+pub(crate) async fn pick_directory(
+    read_write: bool,
+) -> WorkspaceResult<Option<FileSystemDirectoryHandle>> {
+    let window = web_sys::window().ok_or_else(|| not_available("A browser window is required."))?;
+    let options = if read_write {
+        permission_descriptor()?
+    } else {
+        JsValue::UNDEFINED
+    };
+    let promise = window
+        .unchecked_ref::<DirectoryPickerWindow>()
+        .show_directory_picker(&options)
+        .map_err(|error| browser_error("Could not open the folder picker", error))?;
+    match JsFuture::from(promise).await {
+        Ok(directory) => Ok(Some(directory.unchecked_into())),
+        Err(error) => {
+            let name = Reflect::get(&error, &JsValue::from_str("name"))
+                .ok()
+                .and_then(|name| name.as_string());
+            if name.as_deref() == Some("AbortError") {
+                Ok(None)
+            } else {
+                Err(browser_error("Could not select a folder", error))
+            }
+        }
+    }
 }
 /// Restores the last selected local directory from `IndexedDB`.
 ///
@@ -120,6 +183,18 @@ pub async fn restore_local_directory(request_access: bool) -> WorkspaceResult<Sa
         return Ok(SavedDirectory::Missing);
     };
     let name = directory.unchecked_ref::<FileSystemHandle>().name();
+    if directory_permission(&directory, request_access).await? {
+        set_active_root(Some(directory));
+        Ok(SavedDirectory::Active(name))
+    } else {
+        Ok(SavedDirectory::NeedsPermission(name))
+    }
+}
+
+pub(crate) async fn directory_permission(
+    directory: &FileSystemDirectoryHandle,
+    request_access: bool,
+) -> WorkspaceResult<bool> {
     let descriptor = permission_descriptor()?;
     let handle = directory.unchecked_ref::<PermissionFileSystemHandle>();
     let promise = if request_access {
@@ -136,12 +211,7 @@ pub async fn restore_local_directory(request_access: bool) -> WorkspaceResult<Sa
         .map_err(|error| browser_error("Could not inspect folder access", error))?
         .as_string()
         .unwrap_or_default();
-    if permission == "granted" {
-        set_active_root(Some(directory));
-        Ok(SavedDirectory::Active(name))
-    } else {
-        Ok(SavedDirectory::NeedsPermission(name))
-    }
+    Ok(permission == "granted")
 }
 /// Switches the adapter back to its origin-private browser workspace.
 pub fn set_private_workspace() {
@@ -150,27 +220,126 @@ pub fn set_private_workspace() {
 
 /// Opens a completed Git clone in private storage without changing the saved local folder.
 pub async fn select_private_project(name: &str) -> WorkspaceResult<()> {
-    if name.is_empty() || name.contains(['/', '\\']) || name == "." || name == ".." {
-        return Err(not_available("Invalid browser project name."));
+    let directory = private_git_project_directory(name).await?;
+    if !is_completed_clone(&directory).await? {
+        return Err(WorkspaceError::new(
+            ErrorCode::NotFound,
+            "This browser Git project is unavailable.",
+        ));
     }
-    let window = web_sys::window().ok_or_else(|| not_available("A browser window is required."))?;
-    let value = JsFuture::from(window.navigator().storage().get_directory())
-        .await
-        .map_err(|error| browser_error("Browser storage is unavailable", error))?;
-    let root = value.unchecked_into::<FileSystemDirectoryHandle>();
-    let projects = JsFuture::from(root.get_directory_handle(".syntaxis-repositories"))
-        .await
-        .map_err(|error| browser_error("Git projects are unavailable", error))?
-        .unchecked_into::<FileSystemDirectoryHandle>();
-    let directory = JsFuture::from(projects.get_directory_handle(name))
-        .await
-        .map_err(|error| browser_error("Git project is unavailable", error))?
-        .unchecked_into::<FileSystemDirectoryHandle>();
     set_active_root(Some(directory));
     Ok(())
 }
 
-fn set_active_root(directory: Option<FileSystemDirectoryHandle>) {
+/// Lists completed browser-private clones without loading the Git runtime.
+/// # Errors
+/// Returns an error if browser storage cannot be read.
+pub async fn list_private_git_projects() -> WorkspaceResult<Vec<String>> {
+    let root = private_storage_root().await?;
+    let projects = match get_directory_handle(&root, PRIVATE_REPOSITORIES, false).await {
+        Err(error) if error.code == ErrorCode::NotFound => return Ok(Vec::new()),
+        result => result?,
+    };
+    let iterator = projects.values();
+    let mut names = Vec::new();
+    loop {
+        let next = iterator
+            .next()
+            .map_err(|error| browser_error("Could not enumerate browser clones", error))?;
+        let entry = JsFuture::from(next)
+            .await
+            .map_err(|error| browser_error("Could not enumerate browser clones", error))?;
+        let property = |key: &str| {
+            Reflect::get(&entry, &JsValue::from_str(key))
+                .map_err(|error| browser_error("Could not read a browser clone", error))
+        };
+        if property("done")?.as_bool() == Some(true) {
+            break;
+        }
+        let handle = property("value")?.unchecked_into::<FileSystemHandle>();
+        if handle.kind() == FileSystemHandleKind::Directory
+            && is_completed_clone(handle.unchecked_ref()).await?
+        {
+            names.push(handle.name());
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
+async fn is_completed_clone(directory: &FileSystemDirectoryHandle) -> WorkspaceResult<bool> {
+    let marker = async {
+        let git = get_directory_handle(directory, ".git", false).await?;
+        get_file_handle(&git, "syntaxis-complete", false).await
+    };
+    match marker.await {
+        Ok(_) => Ok(true),
+        Err(error) if matches!(error.code, ErrorCode::NotFound | ErrorCode::InvalidPath) => {
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Resolves a browser-private clone without making it the active workspace.
+///
+/// # Errors
+/// Returns an error if the named clone cannot be accessed.
+pub async fn private_git_project_directory(
+    name: &str,
+) -> WorkspaceResult<FileSystemDirectoryHandle> {
+    if name.is_empty() || name.contains(['/', '\\']) || name == "." || name == ".." {
+        return Err(not_available("Invalid browser project name."));
+    }
+    let root = private_storage_root().await?;
+    let projects = get_directory_handle(&root, PRIVATE_REPOSITORIES, false).await?;
+    get_directory_handle(&projects, name, false).await
+}
+
+/// Deletes a clone's directory from browser storage.
+///
+/// # Errors
+/// Returns an error if the folder changed or could not be deleted.
+pub async fn delete_private_git_project(
+    name: &str,
+    directory: &FileSystemDirectoryHandle,
+) -> WorkspaceResult<()> {
+    remove_private_directory(PRIVATE_REPOSITORIES, name, directory).await
+}
+
+pub(crate) async fn remove_private_directory(
+    namespace: &str,
+    name: &str,
+    expected: &FileSystemDirectoryHandle,
+) -> WorkspaceResult<()> {
+    let root = private_storage_root().await?;
+    let parent = match get_directory_handle(&root, namespace, false).await {
+        Err(error) if error.code == ErrorCode::NotFound => return Ok(()),
+        result => result?,
+    };
+    let directory = match get_directory_handle(&parent, name, false).await {
+        Err(error) if error.code == ErrorCode::NotFound => return Ok(()),
+        result => result?,
+    };
+    let handle = directory.unchecked_ref::<FileSystemHandle>();
+    let matches = JsFuture::from(handle.is_same_entry(expected.unchecked_ref()))
+        .await
+        .map_err(|error| browser_error("Could not verify the stored project folder", error))?;
+    if matches.as_bool() != Some(true) {
+        return Err(WorkspaceError::new(
+            ErrorCode::Conflict,
+            "The browser project folder changed. Refresh recent projects and try again.",
+        ));
+    }
+    let options = FileSystemRemoveOptions::new();
+    options.set_recursive(true);
+    JsFuture::from(parent.remove_entry_with_options(name, &options))
+        .await
+        .map_err(|error| browser_error("Could not delete the browser project folder", error))?;
+    Ok(())
+}
+
+pub(crate) fn set_active_root(directory: Option<FileSystemDirectoryHandle>) {
     LOCAL_ROOT.with(|root| root.replace(directory.clone()));
     let value = directory.map_or(JsValue::UNDEFINED, JsValue::from);
     let _ = Reflect::set(
@@ -275,16 +444,7 @@ impl WorkspaceFiles for OpfsWorkspaceFiles {
         path: &RelativePath,
         max_bytes: u64,
     ) -> WorkspaceResult<BinaryFile> {
-        let file = open_file(path).await?;
-        let version = file_version(&file)?;
-        ensure_size(version.length, max_bytes)?;
-        let buffer = JsFuture::from(file.array_buffer())
-            .await
-            .map_err(|error| browser_error("Could not read the file", error))?;
-        Ok(BinaryFile {
-            content: Uint8Array::new(&buffer).to_vec(),
-            version,
-        })
+        read_binary_file(open_file(path).await?, max_bytes).await
     }
     async fn create_file(
         &self,
@@ -519,6 +679,10 @@ async fn opfs_root() -> WorkspaceResult<FileSystemDirectoryHandle> {
     if let Some(directory) = LOCAL_ROOT.with(|root| root.borrow().clone()) {
         return Ok(directory);
     }
+    private_storage_root().await
+}
+
+pub(crate) async fn private_storage_root() -> WorkspaceResult<FileSystemDirectoryHandle> {
     let window = web_sys::window().ok_or_else(|| not_available("A browser window is required."))?;
     let value = JsFuture::from(window.navigator().storage().get_directory())
         .await
@@ -535,6 +699,13 @@ async fn resolve_directory(path: &RelativePath) -> WorkspaceResult<FileSystemDir
 async fn resolve_parent(
     path: &RelativePath,
 ) -> WorkspaceResult<(FileSystemDirectoryHandle, String)> {
+    resolve_parent_in(path, None).await
+}
+
+async fn resolve_parent_in(
+    path: &RelativePath,
+    root: Option<&FileSystemDirectoryHandle>,
+) -> WorkspaceResult<(FileSystemDirectoryHandle, String)> {
     if path.is_root() {
         return Err(WorkspaceError::new(
             ErrorCode::RootOperationRejected,
@@ -546,7 +717,10 @@ async fn resolve_parent(
         .pop()
         .ok_or_else(|| WorkspaceError::invalid_path("A file name is required."))?
         .to_owned();
-    let mut directory = opfs_root().await?;
+    let mut directory = match root {
+        Some(directory) => directory.clone(),
+        None => opfs_root().await?,
+    };
     for segment in parts {
         directory = get_directory_handle(&directory, segment, false).await?;
     }
@@ -554,11 +728,43 @@ async fn resolve_parent(
 }
 async fn open_file(path: &RelativePath) -> WorkspaceResult<File> {
     let (parent, name) = resolve_parent(path).await?;
-    let handle = get_file_handle(&parent, &name, false).await?;
+    file_from_directory(&parent, &name).await
+}
+
+async fn file_from_directory(
+    parent: &FileSystemDirectoryHandle,
+    name: &str,
+) -> WorkspaceResult<File> {
+    let handle = get_file_handle(parent, name, false).await?;
     let value = JsFuture::from(handle.get_file())
         .await
         .map_err(|error| browser_error("Could not open the file", error))?;
     Ok(value.unchecked_into())
+}
+
+/// Reads a bounded file from a specific project handle without switching the active workspace.
+///
+/// # Errors
+/// Returns an error if the file cannot be read or exceeds the byte budget.
+pub async fn read_project_file(
+    root: &FileSystemDirectoryHandle,
+    path: &RelativePath,
+    max_bytes: u64,
+) -> WorkspaceResult<BinaryFile> {
+    let (parent, name) = resolve_parent_in(path, Some(root)).await?;
+    read_binary_file(file_from_directory(&parent, &name).await?, max_bytes).await
+}
+
+async fn read_binary_file(file: File, max_bytes: u64) -> WorkspaceResult<BinaryFile> {
+    let version = file_version(&file)?;
+    ensure_size(version.length, max_bytes)?;
+    let buffer = JsFuture::from(file.array_buffer())
+        .await
+        .map_err(|error| browser_error("Could not read the file", error))?;
+    Ok(BinaryFile {
+        content: Uint8Array::new(&buffer).to_vec(),
+        version,
+    })
 }
 async fn get_file_handle(
     directory: &FileSystemDirectoryHandle,
@@ -572,7 +778,7 @@ async fn get_file_handle(
         .map_err(|error| browser_error("Could not open the file entry", error))?;
     Ok(value.unchecked_into())
 }
-async fn get_directory_handle(
+pub(crate) async fn get_directory_handle(
     directory: &FileSystemDirectoryHandle,
     name: &str,
     create: bool,
@@ -638,6 +844,31 @@ async fn write_file(
     }
     let (parent, name) = resolve_parent(path).await?;
     let handle = get_file_handle(&parent, &name, true).await?;
+    write_file_to_handle(&handle, content).await?;
+    file_version(&open_file(path).await?)
+}
+
+pub(crate) async fn write_project_entry(
+    root: &FileSystemDirectoryHandle,
+    path: &RelativePath,
+    content: Option<&[u8]>,
+) -> WorkspaceResult<()> {
+    let mut directory = root.clone();
+    let mut parts = segments(path).peekable();
+    while let Some(name) = parts.next() {
+        if let (None, Some(content)) = (parts.peek(), content) {
+            let handle = get_file_handle(&directory, name, true).await?;
+            return write_file_to_handle(&handle, content).await;
+        }
+        directory = get_directory_handle(&directory, name, true).await?;
+    }
+    Ok(())
+}
+
+async fn write_file_to_handle(
+    handle: &FileSystemFileHandle,
+    content: &[u8],
+) -> WorkspaceResult<()> {
     let value = JsFuture::from(handle.create_writable())
         .await
         .map_err(|error| browser_error("Could not open the file for writing", error))?;
@@ -652,7 +883,7 @@ async fn write_file(
     JsFuture::from(writable.unchecked_ref::<WritableStream>().close())
         .await
         .map_err(|error| browser_error("Could not finish writing the file", error))?;
-    file_version(&open_file(path).await?)
+    Ok(())
 }
 fn file_version(file: &File) -> WorkspaceResult<FileVersion> {
     let blob = file.unchecked_ref::<Blob>();

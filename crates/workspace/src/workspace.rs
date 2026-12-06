@@ -77,7 +77,6 @@ pub enum WorkspaceTechnology {
     Biome,
     Bun,
     Composer,
-    Deno,
     Django,
     Dioxus,
     Docker,
@@ -85,6 +84,7 @@ pub enum WorkspaceTechnology {
     Fastapi,
     Firebase,
     GithubActions,
+    Go,
     Graphql,
     Jest,
     Just,
@@ -98,15 +98,18 @@ pub enum WorkspaceTechnology {
     Postgresql,
     Prettier,
     Prisma,
+    Python,
     React,
     Redis,
     Rollup,
+    Rust,
     Sqlite,
     Storybook,
     Supabase,
     Svelte,
     Tailwind,
     Terraform,
+    Typescript,
     Vercel,
     Vite,
     Vitest,
@@ -123,7 +126,6 @@ impl WorkspaceTechnology {
             Self::Biome => "Biome",
             Self::Bun => "Bun",
             Self::Composer => "Composer",
-            Self::Deno => "Deno",
             Self::Django => "Django",
             Self::Dioxus => "Dioxus",
             Self::Docker => "Docker",
@@ -131,6 +133,7 @@ impl WorkspaceTechnology {
             Self::Fastapi => "FastAPI",
             Self::Firebase => "Firebase",
             Self::GithubActions => "GitHub Actions",
+            Self::Go => "Go",
             Self::Graphql => "GraphQL",
             Self::Jest => "Jest",
             Self::Just => "Just",
@@ -144,15 +147,18 @@ impl WorkspaceTechnology {
             Self::Postgresql => "PostgreSQL",
             Self::Prettier => "Prettier",
             Self::Prisma => "Prisma",
+            Self::Python => "Python",
             Self::React => "React",
             Self::Redis => "Redis",
             Self::Rollup => "Rollup",
+            Self::Rust => "Rust",
             Self::Sqlite => "SQLite",
             Self::Storybook => "Storybook",
             Self::Supabase => "Supabase",
             Self::Svelte => "Svelte",
             Self::Tailwind => "Tailwind CSS",
             Self::Terraform => "Terraform",
+            Self::Typescript => "TypeScript",
             Self::Vercel => "Vercel",
             Self::Vite => "Vite",
             Self::Vitest => "Vitest",
@@ -171,8 +177,25 @@ pub struct WorkspaceLanguage {
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct WorkspaceProfile {
+    #[serde(deserialize_with = "deserialize_technologies")]
     pub technologies: Vec<WorkspaceTechnology>,
     pub languages: Vec<WorkspaceLanguage>,
+}
+
+fn deserialize_technologies<'de, D>(deserializer: D) -> Result<Vec<WorkspaceTechnology>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    // Older saved profiles may contain badges that have since been removed.
+    Ok(Vec::<String>::deserialize(deserializer)?
+        .into_iter()
+        .filter_map(|name| {
+            WorkspaceTechnology::deserialize(serde::de::value::StringDeserializer::<D::Error>::new(
+                name,
+            ))
+            .ok()
+        })
+        .collect())
 }
 
 impl WorkspaceProfile {

@@ -1,13 +1,27 @@
+import {
+  closeGuestPreview,
+  closeGuestPreviews,
+  openGuestPreview,
+  startPreviewProcess,
+  stopPreviewProcess,
+} from "./guest-preview.js";
+import { GuestPi } from "./guest-pi.js";
+import { clearNotification, notify, subscribeNotifications } from "./notifications.js";
 import { createWorkspaceFs } from "./workspace-fs.js";
 import { processTransport } from "./language-transport.js";
-import { prepareToolchains } from "./toolchains.mjs";
+import { prepareToolchains, workspaceDependencies } from "./toolchains.mjs";
 
 const ROOT = "/workspace";
 const MAX_OUTPUT = 2 * 1024 * 1024;
 const RELAY_KEY = "syntaxis.browser.terminal.wisp";
+const ROOT_REGISTRY_LOCK = "syntaxis-unkernel:root-registry";
+const DATA_DISK_VERSION = "v1";
+// The built-in Wisp relay accepts four concurrent streams per destination.
+const npmEnvironment = { npm_config_maxsockets: "4" };
 let current;
 let starting = Promise.resolve();
 let activeCommand;
+let workspaceRevision = 0;
 
 async function closeCurrent() {
   if (!current) return;
@@ -19,7 +33,17 @@ async function closeCurrent() {
   if (current === previous) current = undefined;
 }
 
+async function prepareWorkspaceDependencies(prepare) {
+  try {
+    await prepare();
+  } catch (error) {
+    // A blocked mount point should not prevent access to the terminal or AI.
+    console.warn("Could not mount Linux node_modules:", error.message);
+  }
+}
+
 globalThis.addEventListener?.("syntaxis-workspace-root-changed", () => {
+  workspaceRevision++;
   // Stop processes attached to the previous folder immediately, without booting
   // Linux just because a user selected a folder in the file picker.
   starting = starting
@@ -37,30 +61,113 @@ const request = (value) =>
     value.onerror = () => reject(value.error);
   });
 
-async function diskName(root) {
-  return navigator.locks.request("syntaxis-unkernel:root-registry", () => findDiskName(root));
+function openRootRegistry() {
+  const opening = indexedDB.open("syntaxis-unkernel", 1);
+  opening.onupgradeneeded = () => opening.result.createObjectStore("roots", { keyPath: "id" });
+  return request(opening);
+}
+
+function activeRoot() {
+  return globalThis.__SYNTAXIS_BROWSER_WORKSPACE_ROOT__ ?? navigator.storage.getDirectory();
+}
+
+function checkWorkspace(revision) {
+  if (revision !== workspaceRevision) throw new Error("The Linux workspace changed.");
+}
+
+async function registeredDisk(db, root) {
+  const entries = await request(db.transaction("roots").objectStore("roots").getAll());
+  for (const entry of entries) if (await root.isSameEntry(entry.handle)) return entry.id;
+}
+
+async function writeRootRegistry(db, write) {
+  const tx = db.transaction("roots", "readwrite");
+  const committed = new Promise((resolve, reject) => {
+    tx.oncomplete = resolve;
+    tx.onabort = () => reject(tx.error ?? new Error("Could not update the Linux disk registry"));
+  });
+  write(tx.objectStore("roots"));
+  await committed;
 }
 
 async function findDiskName(root) {
-  const opening = indexedDB.open("syntaxis-unkernel", 1);
-  opening.onupgradeneeded = () => opening.result.createObjectStore("roots", { keyPath: "id" });
-  const db = await request(opening);
+  // A workspace can be deleted while a terminal in another tab is starting.
+  await root.keys().next();
+  const db = await openRootRegistry();
   try {
-    const entries = await request(db.transaction("roots").objectStore("roots").getAll());
-    for (const entry of entries) if (await root.isSameEntry(entry.handle)) return entry.id;
+    const existing = await registeredDisk(db, root);
+    if (existing) return existing;
     const id = `syntaxis-${crypto.randomUUID()}`;
-    const tx = db.transaction("roots", "readwrite");
-    const committed = new Promise((resolve, reject) => {
-      tx.oncomplete = resolve;
-      tx.onabort = () => reject(tx.error ?? new Error("Could not remember guest disk"));
-      tx.onerror = () => reject(tx.error);
-    });
-    tx.objectStore("roots").put({ id, handle: root });
-    await committed;
+    await writeRootRegistry(db, (store) => store.put({ id, handle: root }));
     return id;
   } finally {
     db.close();
   }
+}
+
+function openDisk(root) {
+  return navigator.locks.request(ROOT_REGISTRY_LOCK, async () => {
+    const name = await findDiskName(root);
+    let release;
+    let locked;
+    const acquired = new Promise((resolve, reject) => {
+      locked = { resolve, reject };
+    });
+    // The SDK expects its caller to hold a one-tab disk lock.
+    const lock = navigator.locks.request(
+      `syntaxis-unkernel:${name}`,
+      { ifAvailable: true },
+      async (value) => {
+        if (!value) {
+          locked.reject(new Error("This workspace's Linux disk is open in another tab"));
+          return;
+        }
+        await new Promise((resolve) => {
+          release = resolve;
+          locked.resolve();
+        });
+      },
+    );
+    lock.catch(locked.reject);
+    await acquired;
+    return { name, release };
+  });
+}
+
+function removeWorkspaceData(root, filesFirst, remove) {
+  const result = starting.then(async () => {
+    if (current && (await root.isSameEntry(current.root))) await closeCurrent();
+    await navigator.locks.request(ROOT_REGISTRY_LOCK, async () => {
+      const db = await openRootRegistry();
+      try {
+        const name = await registeredDisk(db, root);
+        if (!name) {
+          await remove();
+          return;
+        }
+        await navigator.locks.request(
+          `syntaxis-unkernel:${name}`,
+          { ifAvailable: true },
+          async (lock) => {
+            if (!lock)
+              throw new Error("Close this project's Linux terminal in other tabs and try again.");
+            const base = globalThis.SyntaxisUnkernelAssets;
+            if (!base) throw new Error("Unkernel assets are unavailable");
+            const sdk = await import(/* @vite-ignore */ `${base}/web.mjs`);
+            // A rejected device-folder deletion must leave the saved guest disk intact.
+            if (filesFirst) await remove();
+            await sdk.resetDataDisk({ name, version: DATA_DISK_VERSION, backend: "idb" });
+            await writeRootRegistry(db, (store) => store.delete(name));
+            if (!filesFirst) await remove();
+          },
+        );
+      } finally {
+        db.close();
+      }
+    });
+  });
+  starting = result.catch(() => {});
+  return result;
 }
 
 export function relayUrl(value) {
@@ -82,8 +189,7 @@ export function relayUrl(value) {
 }
 
 async function settings(root) {
-  const stored = globalThis.localStorage.getItem(RELAY_KEY);
-  const savedRelay = stored === null ? null : relayUrl(stored);
+  const savedRelay = relayUrl(globalThis.localStorage.getItem(RELAY_KEY) ?? "");
   let file;
   try {
     file = await (
@@ -102,7 +208,7 @@ async function settings(root) {
     Object.keys(value).some((key) => !["wisp", "memoryMiB"].includes(key))
   )
     throw new Error("unkernel.json accepts only wisp and memoryMiB");
-  const wisp = savedRelay ?? (value.wisp === undefined ? "" : relayUrl(value.wisp));
+  const wisp = savedRelay || (value.wisp === undefined ? "" : relayUrl(value.wisp));
   if (
     value.memoryMiB !== undefined &&
     (!Number.isInteger(value.memoryMiB) || value.memoryMiB < 128 || value.memoryMiB > 2048)
@@ -111,16 +217,50 @@ async function settings(root) {
   return { memoryMiB: value.memoryMiB, wisp: wisp || undefined };
 }
 
-function demoRelay() {
+export function deploymentRelayUrl(value) {
+  const relay = relayUrl(value);
+  if (!relay) return "";
+  const url = new URL(relay);
+  if (url.pathname === "/") url.pathname = "/wisp/";
+  return url.href;
+}
+
+export function developmentRelayUrl(port, page) {
+  if (
+    page.protocol !== "http:" ||
+    !["127.0.0.1", "localhost", "[::1]"].includes(page.hostname) ||
+    !/^[1-9]\d{0,4}$/.test(port)
+  )
+    return "";
+  return URL.parse(`ws://127.0.0.1:${port}/wisp/`)?.href ?? "";
+}
+
+function defaultRelay() {
+  const port = globalThis.document.querySelector('meta[name="syntaxis-dev-wisp-port"]')?.content;
+  const dev = port ? developmentRelayUrl(port, globalThis.location) : "";
+  if (dev) return dev;
   const value = globalThis.document.querySelector('meta[name="syntaxis-demo-wisp"]')?.content ?? "";
-  return relayUrl(value);
+  return deploymentRelayUrl(value);
 }
 
 async function networkSettings() {
   const root =
     globalThis.__SYNTAXIS_BROWSER_WORKSPACE_ROOT__ ?? (await navigator.storage.getDirectory());
   const config = await settings(root);
-  return { relay: config.wisp ?? "", demo: demoRelay() || null };
+  return { relay: config.wisp ?? "", demo: defaultRelay() || null };
+}
+
+async function requireGuestNetwork(config, relayReady) {
+  if (!config.wisp) {
+    throw new Error(
+      "Linux networking is unavailable. Use just serve-browser locally or configure a Wisp relay in Settings → Wisp relay, then reload.",
+    );
+  }
+  if ((await relayReady) === false) {
+    throw new Error(
+      "The development Wisp relay could not be reached. Check that just serve-browser is running, then reload this tab.",
+    );
+  }
 }
 
 function saveRelay(value) {
@@ -131,14 +271,21 @@ function saveRelay(value) {
 
 export async function ensureKernel(workspaceId) {
   // Boot/switch once even when the UI and agent ask for the kernel together.
+  const revision = workspaceRevision;
   const result = starting.then(async () => {
-    const root =
-      globalThis.__SYNTAXIS_BROWSER_WORKSPACE_ROOT__ ?? (await navigator.storage.getDirectory());
-    if (current && (await root.isSameEntry(current.root))) return current;
+    checkWorkspace(revision);
+    const root = await activeRoot();
+    const existing = current;
+    if (existing?.workspaceId === workspaceId && (await root.isSameEntry(existing.root))) {
+      await prepareWorkspaceDependencies(existing.prepareDependencies);
+      checkWorkspace(revision);
+      if (current === existing) return existing;
+    }
+    checkWorkspace(revision);
     await closeCurrent();
     const configured = await settings(root);
-    const demo = demoRelay();
-    const config = { ...configured, wisp: configured.wisp || demo || undefined };
+    const fallbackRelay = defaultRelay();
+    const config = { ...configured, wisp: configured.wisp || fallbackRelay || undefined };
     const base = globalThis.SyntaxisUnkernelAssets;
     if (!base) throw new Error("Unkernel assets are unavailable");
     const sdk = await import(/* @vite-ignore */ `${base}/web.mjs`);
@@ -147,39 +294,22 @@ export async function ensureKernel(workspaceId) {
       throw new Error(`This browser cannot run unkernel: ${support.problems.join("; ")}`);
     if (!globalThis.crossOriginIsolated)
       throw new Error("Unkernel requires cross-origin isolation (COOP/COEP headers)");
-    if (config.wisp && config.wisp === demo) {
-      // Wake the Free Render service before asking it to upgrade a WebSocket.
+    let relayReady;
+    if (config.wisp && config.wisp === fallbackRelay) {
       const health = new URL("/health", config.wisp);
-      health.protocol = "https:";
-      await fetch(health, {
-        mode: "no-cors",
+      const local = health.protocol === "ws:";
+      // Wake the hosted relay without blocking offline guest operations.
+      health.protocol = local ? "http:" : "https:";
+      relayReady = fetch(health, {
+        mode: local ? "cors" : "no-cors",
         cache: "no-store",
-        signal: AbortSignal.timeout(65_000),
-      }).catch(() => {});
+        signal: AbortSignal.timeout(local ? 3000 : 65_000),
+      }).then(
+        (response) => !local || response.ok,
+        () => !local,
+      );
     }
-    const name = await diskName(root);
-    let release;
-    let locked;
-    const acquired = new Promise((resolve, reject) => {
-      locked = { resolve, reject };
-    });
-    // The SDK's disk adapter expects the caller to hold its one-tab lock.
-    const lock = navigator.locks.request(
-      `syntaxis-unkernel:${name}`,
-      { ifAvailable: true },
-      async (value) => {
-        if (!value) {
-          locked.reject(new Error("This workspace's Linux disk is open in another tab"));
-          return;
-        }
-        await new Promise((resolve) => {
-          release = resolve;
-          locked.resolve();
-        });
-      },
-    );
-    lock.catch(locked.reject);
-    await acquired;
+    const { name, release } = await openDisk(root);
     const changes = new Map();
     let timer;
     const flush = () => {
@@ -205,7 +335,9 @@ export async function ensureKernel(workspaceId) {
         memoryMiB: config.memoryMiB ?? 512,
         memoryFallbackMiB: [256, 128],
         distro: `${base}/alpine.erofs`,
-        disks: [{ kind: "data", template: "bundled", backend: "idb", name, version: "v1" }],
+        disks: [
+          { kind: "data", template: "bundled", backend: "idb", name, version: DATA_DISK_VERSION },
+        ],
         mounts: { [ROOT]: fs },
         ...(config.wisp
           ? { net: { kind: "net", backend: { kind: "wisp", servers: config.wisp } } }
@@ -214,23 +346,40 @@ export async function ensureKernel(workspaceId) {
       // Drain the boot console independently of PTY sessions to avoid backpressure.
       vm.output.pipeTo(new WritableStream({ write() {} })).catch(() => {});
       await prepareToolchains(vm, sdk, base);
+      await vm.addCommand("syntaxis-require-network", () =>
+        requireGuestNetwork(config, relayReady),
+      );
+      const prepareDependencies = workspaceDependencies(vm, root);
+      await vm.addCommand("syntaxis-node-deps", async () => {
+        if (!(await prepareDependencies(true))) {
+          throw new Error("Create package.json at /workspace before preparing Linux node_modules.");
+        }
+        return "Linux node_modules is ready.\n";
+      });
+      await prepareWorkspaceDependencies(prepareDependencies);
+      checkWorkspace(revision);
       const context = {
         vm,
+        workspaceId,
         root,
         release,
         flush,
+        prepareDependencies,
         sessions: new Map(),
         connections: new Set(),
         config,
+        relayReady,
         name,
         languageEndpoints: new Map(),
         languageProcesses: 0,
+        pi: new GuestPi(vm),
       };
       current = context;
       vm.exited.then(() => {
         flush();
         release();
         if (current === context) current = undefined;
+        closeGuestPreviews(context);
         for (const connection of context.connections) connection.close();
         for (const endpoint of context.languageEndpoints.values())
           globalThis.SyntaxisEditorTransports?.delete(endpoint);
@@ -262,6 +411,7 @@ export async function execute(workspaceId, command) {
     timer = setTimeout(() => controller.abort(), 120_000);
     const result = await context.vm.exec("sh", ["-c", command], {
       cwd: ROOT,
+      env: npmEnvironment,
       maxBuffer: MAX_OUTPUT,
       signal: controller.signal,
     });
@@ -369,8 +519,10 @@ export function createTerminalConnection(context) {
           if (context.sessions.size >= 16)
             throw new Error("At most 16 Linux terminals may be open");
           const size = message.size;
-          const pty = await context.vm.spawn("sh", ["-l"], {
+          const args = message.command ? ["-lc", message.command] : ["-l"];
+          const pty = await context.vm.spawn("sh", args, {
             cwd: ROOT,
+            env: npmEnvironment,
             cols: size.columns,
             rows: size.rows,
           });
@@ -414,8 +566,20 @@ export function createTerminalConnection(context) {
             session.lifecycle = end ? "exited" : "failed";
             session.exitCode = end?.type === "exit" ? end.code : null;
             context.flush();
-            if (context.sessions.has(session.id))
+            if (context.sessions.has(session.id)) {
               publish({ type: "lifecycle", session: summary(session) });
+              if (context === current) {
+                notify(
+                  context.workspace,
+                  { type: "terminal", session_id: session.id },
+                  session.exitCode === 0 ? "completed" : "failed",
+                  session.name,
+                  session.exitCode === 0
+                    ? "The terminal exited successfully."
+                    : "The terminal ended with an error.",
+                );
+              }
+            }
           };
           pty.ended.then(finish, () => finish(null));
           break;
@@ -480,9 +644,90 @@ globalThis.SyntaxisBrowserKernel = {
   status,
   networkSettings,
   saveRelay,
-  async connect(workspaceId) {
+  removeWorkspaceData,
+  async openGuestPreview(workspaceId, port, origin) {
+    if (!current || current.workspaceId !== workspaceId) {
+      throw new Error("Start the web server in this workspace’s Linux terminal first.");
+    }
+    return openGuestPreview(current, port, origin);
+  },
+  closeGuestPreview,
+  guestPreviewStatus(workspaceId) {
+    return { running: current?.workspaceId === workspaceId && Boolean(current?.previewProcess) };
+  },
+  async startGuestPreview(workspaceId, command) {
+    const context = await ensureKernel(workspaceId);
+    await startPreviewProcess(context, command, npmEnvironment);
+    return { running: Boolean(context.previewProcess) };
+  },
+  async stopGuestPreview(workspaceId, command) {
+    if (current?.workspaceId === workspaceId) {
+      await stopPreviewProcess(current, command, npmEnvironment);
+    }
+    return { running: false };
+  },
+  clearNotification,
+  subscribeNotifications,
+  async aiProviderAuth(workspaceId, operation, ...args) {
+    const needsGuest = ["list", "start", "logout"].includes(operation);
+    const context = needsGuest ? await ensureKernel(workspaceId) : current;
+    if (context?.workspaceId !== workspaceId) {
+      if (operation === "cancel") return null;
+      throw new Error("The Linux workspace changed.");
+    }
+    if (operation === "start" && args[1] === "oauth") {
+      await requireGuestNetwork(context.config, context.relayReady);
+      if (context !== current) throw new Error("The Linux workspace changed.");
+    }
+    if (operation === "list") {
+      const providers = await context.pi.auth.request(operation);
+      if (
+        !context.config.wisp ||
+        (context.config.wisp.startsWith("ws:") && (await context.relayReady) === false)
+      ) {
+        for (const provider of providers) {
+          for (const method of provider.methods) {
+            if (method.kind === "oauth") {
+              method.unavailable_reason =
+                "Subscription sign-in needs guest networking. See Settings → Wisp relay.";
+            }
+          }
+        }
+      }
+      return providers;
+    }
+    return context.pi.auth.request(operation, ...args);
+  },
+  async aiOperation(workspace, operation, ...args) {
+    if (operation === "list") {
+      const revision = workspaceRevision;
+      const root = await activeRoot();
+      const db = await openRootRegistry();
+      try {
+        const disk = await registeredDisk(db, root);
+        checkWorkspace(revision);
+        if (!disk) return [];
+      } finally {
+        db.close();
+      }
+    }
+    const context = await ensureKernel(workspace.id);
+    if (context.workspaceId !== workspace.id) throw new Error("The Linux workspace changed.");
+    return context.pi.operation(workspace, operation, ...args);
+  },
+  async aiStream(workspace, id, operation, value, listener) {
+    const context = await ensureKernel(workspace.id);
+    if (context.workspaceId !== workspace.id) throw new Error("The Linux workspace changed.");
+    const session = await context.pi.select(workspace, id);
+    return operation === "watch"
+      ? context.pi.subscribe(session, listener)
+      : context.pi.run(session, operation, value, listener);
+  },
+  async connect(workspaceId, workspace) {
     const id = crypto.randomUUID();
-    connections.set(id, createTerminalConnection(await ensureKernel(workspaceId)));
+    const context = await ensureKernel(workspaceId);
+    if (workspace && workspaceId === context.workspaceId) context.workspace = workspace;
+    connections.set(id, createTerminalConnection(context));
     return id;
   },
   send: (id, message) => connections.get(id).send(message),

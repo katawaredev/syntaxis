@@ -1,5 +1,53 @@
 import { expect, test } from "bun:test";
-import { createTerminalConnection, relayUrl } from "./unkernel-runtime.js";
+import { startPreviewProcess, stopPreviewProcess } from "./guest-preview.js";
+import {
+  createTerminalConnection,
+  deploymentRelayUrl,
+  developmentRelayUrl,
+  relayUrl,
+} from "./unkernel-runtime.js";
+
+test("Preview starts one guest process and closes it before running cleanup", async () => {
+  const calls = [];
+  const exit = Promise.withResolvers();
+  const context = {
+    flush() {},
+    vm: {
+      async spawn(file, args, options) {
+        calls.push([file, ...args, options.cwd]);
+        return {
+          stdout: new ReadableStream({ start: (controller) => controller.close() }),
+          stderr: new ReadableStream({ start: (controller) => controller.close() }),
+          ended: exit.promise,
+          async close() {
+            calls.push(["close"]);
+            exit.resolve();
+          },
+        };
+      },
+      async exec(file, args, options) {
+        calls.push([file, ...args, options.cwd]);
+        return { exitCode: 0, stderr: "" };
+      },
+    },
+  };
+
+  await Promise.all([
+    startPreviewProcess(context, "npm run dev", {}),
+    startPreviewProcess(context, "npm run dev", {}),
+  ]);
+  expect(context.previewProcess).toBeDefined();
+  await Promise.all([
+    stopPreviewProcess(context, "npm run clean", {}),
+    stopPreviewProcess(context, "npm run clean", {}),
+  ]);
+  expect(context.previewProcess).toBeUndefined();
+  expect(calls).toEqual([
+    ["sh", "-lc", "npm run dev", "/workspace"],
+    ["close"],
+    ["sh", "-lc", "npm run clean", "/workspace"],
+  ]);
+});
 
 test("accepts one secure relay or an empty setting", () => {
   expect(relayUrl("  wss://relay.example/wisp/  ")).toBe("wss://relay.example/wisp/");
@@ -15,13 +63,36 @@ test("accepts one secure relay or an empty setting", () => {
   }
 });
 
-test("creating a terminal delivers its prompt to the creating connection", async () => {
+test("uses the Wisp upgrade path for a bare deployment URL", () => {
+  expect(deploymentRelayUrl("wss://relay.example/")).toBe("wss://relay.example/wisp/");
+  expect(deploymentRelayUrl("wss://relay.example/custom")).toBe("wss://relay.example/custom");
+  expect(deploymentRelayUrl("")).toBe("");
+  expect(relayUrl("wss://relay.example/")).toBe("wss://relay.example/");
+});
+
+test("the development relay is only available from a loopback HTTP page", () => {
+  for (const host of ["127.0.0.1", "localhost", "[::1]"]) {
+    expect(developmentRelayUrl("39107", new URL(`http://${host}:8080`))).toBe(
+      "ws://127.0.0.1:39107/wisp/",
+    );
+  }
+  for (const page of ["https://localhost:8080", "http://dev.example:8080"]) {
+    expect(developmentRelayUrl("39107", new URL(page))).toBe("");
+  }
+  for (const port of ["", "0", "65536", "8080@elsewhere.example"]) {
+    expect(developmentRelayUrl(port, new URL("http://localhost:8080"))).toBe("");
+  }
+});
+
+test("a startup command runs directly and its output reaches the creating connection", async () => {
   const prompt = new TextEncoder().encode("/workspace $ ");
   const context = {
     sessions: new Map(),
     connections: new Set(),
     vm: {
-      async spawn() {
+      async spawn(command, args) {
+        expect(command).toBe("sh");
+        expect(args).toEqual(["-lc", "printf hello"]);
         return {
           output: new ReadableStream({
             start(controller) {
@@ -40,7 +111,11 @@ test("creating a terminal delivers its prompt to the creating connection", async
     await client.send({ type: "hello", version: 2 });
     await client.receive();
   }
-  await connection.send({ type: "create", size: { columns: 80, rows: 24 } });
+  await connection.send({
+    type: "create",
+    command: "printf hello",
+    size: { columns: 80, rows: 24 },
+  });
   const created = await connection.receive();
   expect(created.type).toBe("created");
   expect(await connection.receive()).toMatchObject({

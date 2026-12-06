@@ -78,6 +78,7 @@ pub struct PreviewPorts {
     config: Option<PortHandle<dyn PreviewConfigPort>>,
     process: Option<PortHandle<dyn PreviewProcessPort>>,
     share: Option<PortHandle<dyn PreviewSharePort>>,
+    guest_loopback: bool,
 }
 
 impl PreviewPorts {
@@ -103,6 +104,16 @@ impl PreviewPorts {
     pub fn with_share(mut self, share: PortHandle<dyn PreviewSharePort>) -> Self {
         self.share = Some(share);
         self
+    }
+
+    #[must_use]
+    pub fn with_guest_loopback(mut self) -> Self {
+        self.guest_loopback = true;
+        self
+    }
+
+    pub fn guest_loopback(&self) -> bool {
+        self.guest_loopback
     }
 
     pub fn preview(&self) -> Option<&PortHandle<dyn PreviewPort>> {

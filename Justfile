@@ -139,7 +139,7 @@ build-pi-settings: install-js
     bun run generate:pi-settings
 
 # Build all npm-backed application assets. Each generator has its own cache key.
-build-assets: build-editor build-terminal build-browser-terminal build-browser-archive build-browser-git build-browser-ai build-pi-settings
+build-assets: build-editor build-terminal build-browser-terminal build-browser-archive build-browser-git build-pi-settings
 
 build-browser-ai: install-js
     bun run build:browser-ai
@@ -273,9 +273,7 @@ server host=default_host port=default_port: (serve-server host port)
 
 # Start the browser-only development server.
 serve-browser host=default_host port=default_port: build-assets
-    CARGO_PROFILE_WASM_DEV_DEBUG=0 dx serve --package syntaxis-browser \
-        --platform web --cross-origin-policy --debug-symbols false \
-        --addr "{{ host }}" --port "{{ port }}"
+    exec node scripts/serve-browser.mjs "{{ host }}" "{{ port }}"
 
 # Short alias for the browser-only development server.
 browser host=default_host port=default_port: (serve-browser host port)

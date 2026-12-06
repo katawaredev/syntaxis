@@ -8,10 +8,10 @@ supports the optional [Pi coding agent](docs/pi-management.md).
 ## Try it
 
 - **[Open the browser demo](https://syntaxis.kataware.dev).** In a supported
-  browser, choose **Open folder** to edit a project in place and run commands
+  browser, choose **Open Workspace** to edit a project in place and run commands
   like `git status` in the browser's Linux terminal. The same folder appears
-  there at `/workspace`. Choose **Browser workspace** to try it with private
-  browser storage. Editing needs no account or API key.
+  there at `/workspace`. Choose **New Project** with the **Empty** starter to
+  try it with private browser storage. Editing needs no account or API key.
   [Browser walkthrough](apps/browser/README.md#try-it)
 - **[Self-host on Linux](docs/getting-started.md).** Run the Docker Compose
   deployment behind HTTPS and mount your existing projects. The image is
@@ -28,8 +28,8 @@ device without a Syntaxis server.
 | --- | --- | --- |
 | Files | Existing directories on the server | Browser storage or a local folder you grant access to in a supporting browser |
 | Terminal and Git | Native shells and Git, using the runtime user's tools and credentials | Git toolbar and Alpine Linux terminals with Git included and Node.js and Python on demand |
-| Preview | HTTP and WebSocket proxy to a development server | Sandboxed static HTML with local assets |
-| Optional AI | Pi over RPC, with Pi's saved sessions and provider configuration | Pi libraries with your provider API key. The AI panel's keys and chats reset on reload. |
+| Preview | HTTP and WebSocket proxy to a development server | Optional [guest HTTP preview](apps/browser/README.md#linux-server-preview) |
+| Optional AI | Pi over RPC, with Pi's saved sessions and provider configuration | Native Pi in the Linux guest, with per-project settings and saved sessions. |
 
 The Linux terminal in the standalone app requires JavaScript Promise Integration
 (JSPI) and cross-origin isolation. Its separate guest disk keeps installed tools

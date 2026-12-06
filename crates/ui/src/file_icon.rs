@@ -37,7 +37,6 @@ enum FileIconGlyph {
     CSharp,
     Composer,
     Css,
-    Deno,
     Docker,
     EditorConfig,
     Eslint,
@@ -210,9 +209,6 @@ fn render_glyph(glyph: FileIconGlyph, size: u32) -> Element {
         },
         FileIconGlyph::Css => rsx! {
             color::Css3 { size }
-        },
-        FileIconGlyph::Deno => rsx! {
-            monochrome::Deno { size }
         },
         FileIconGlyph::Docker => rsx! {
             color::DockerIcon { size }
@@ -404,7 +400,7 @@ fn glyph_tone(glyph: FileIconGlyph) -> &'static str {
         FileIconGlyph::Astro | FileIconGlyph::Bun | FileIconGlyph::Json | FileIconGlyph::Toml => {
             "text-amber-300"
         }
-        FileIconGlyph::Deno | FileIconGlyph::Markdown | FileIconGlyph::Prisma => "text-slate-300",
+        FileIconGlyph::Markdown | FileIconGlyph::Prisma => "text-slate-300",
         FileIconGlyph::Html | FileIconGlyph::Rust => "text-orange-400",
         FileIconGlyph::Nextjs | FileIconGlyph::Vercel => "text-foreground",
         _ => "",

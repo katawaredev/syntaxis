@@ -101,11 +101,15 @@ pub(crate) fn ProviderAccountsPanel(workspace: WorkspaceRecord) -> Element {
                                         Button {
                                             label: method.label,
                                             kind: ButtonKind::Secondary,
-                                            disabled: pending().is_some(),
+                                            disabled: pending().is_some() || method.unavailable_reason.is_some(),
                                             onclick: {
                                                 let provider_id = provider.id.clone();
-                                                move |_| start.call((provider_id.clone(), method.kind))
+                                                let kind = method.kind;
+                                                move |_| start.call((provider_id.clone(), kind))
                                             },
+                                        }
+                                        if let Some(reason) = method.unavailable_reason {
+                                            small { class: "basis-full text-[10px] text-muted-foreground", "{reason}" }
                                         }
                                     }
                                     if provider.can_logout {
@@ -153,11 +157,20 @@ fn ProviderLoginDialog(
     on_close: EventHandler<String>,
 ) -> Element {
     let close_id = flow.id.clone();
-    let browser_credentials = use_context::<AiPorts>().settings().is_some();
+    let ports = use_context::<AiPorts>();
+    let browser_credentials = ports.settings().is_some();
+    let description = ports
+        .provider_auth()
+        .and_then(|port| port.credential_storage_notice())
+        .unwrap_or(if browser_credentials {
+            "Your API key stays in memory for this tab and is sent only to the selected provider."
+        } else {
+            "Follow the provider authentication steps. Credentials are handled by Pi on the application host."
+        });
     rsx! {
         Modal {
             title: format!("Connect {}", flow.provider_id),
-            description: if browser_credentials { "Your API key stays in memory for this tab and is sent only to the selected provider." } else { "Follow the provider authentication steps. Credentials are handled by Pi on the application host." },
+            description,
             on_close: move |()| on_close.call(close_id.clone()),
             DialogForm {
                 if let Some(message) = flow.error.clone() {

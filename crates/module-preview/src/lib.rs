@@ -3,7 +3,8 @@
 mod models;
 mod ports;
 mod process_view;
-mod static_view;
+mod toolbar;
+mod view;
 
 pub use models::{
     PreviewCandidate, PreviewConfig, PreviewLease, PreviewLifecycle, PreviewProcessStatus,
@@ -12,4 +13,4 @@ pub use models::{
 pub use ports::{
     PreviewConfigPort, PreviewPort, PreviewPorts, PreviewProcessPort, PreviewSharePort,
 };
-pub use static_view::PreviewView;
+pub use view::PreviewView;

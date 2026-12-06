@@ -67,6 +67,10 @@ async function provision(data, workspace, port) {
   await Promise.all([
     writeFile(join(data, "workspaces.json"), JSON.stringify({ version: 1, workspaces: [record] })),
     writeFile(
+      join(workspace, "package.json"),
+      JSON.stringify({ name: "syntaxis-server-smoke", scripts: { smoke: "printf ok" } }),
+    ),
+    writeFile(
       join(data, "preview-targets.json"),
       JSON.stringify({ workspaces: { [workspaceId]: { target: { kind: "loopback", port } } } }),
     ),
@@ -153,6 +157,16 @@ async function checkPreview(browser, origin, decoyPort, appPort) {
     {},
     [decoyPort, appPort],
   );
+  await page.goto(`${origin}/workspaces/${workspaceSlug}/terminal`, {
+    waitUntil: "domcontentloaded",
+  });
+  await page.waitForSelector('button[aria-label="Run command"]');
+  await page.click('button[aria-label="Run command"]');
+  await page.waitForFunction(() =>
+    [...document.querySelectorAll(".syntaxis-menu-content [role=option]")].some((entry) =>
+      entry.textContent.includes("npm run smoke"),
+    ),
+  );
 }
 
 assert.equal(
@@ -197,7 +211,9 @@ try {
   stopServer = await startServer(origin, syntaxisPort, data, workspace);
   browser = await puppeteer.launch({ headless: true, executablePath });
   await checkPreview(browser, origin, decoyPort, appPort);
-  console.log("Server preview selected the configured port and responded to a click.");
+  console.log(
+    "Server preview used the configured listener, and Terminal listed the project script.",
+  );
 } finally {
   try {
     await browser?.close();

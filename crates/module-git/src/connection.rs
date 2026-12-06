@@ -9,7 +9,7 @@ use crate::{GitConnectionSettings, GitPorts};
     reason = "PortHandle is Rc in the browser and Arc in native runtimes"
 )]
 #[component]
-pub fn GitConnectionForm() -> Element {
+pub fn GitConnectionForm(#[props(default)] expanded: bool) -> Element {
     let ports = use_context::<GitPorts>();
     let Some(port) = ports.connection().cloned() else {
         return rsx! {};
@@ -23,7 +23,7 @@ pub fn GitConnectionForm() -> Element {
     let mut busy = use_signal(|| false);
     let mut notice = use_signal(|| None::<String>);
     rsx! {
-        details { class: "rounded-md border border-border p-3 text-xs",
+        details { class: "rounded-md border border-border p-3 text-xs", open: expanded,
             summary { class: "cursor-pointer font-medium", "Git connection settings" }
             div { class: "mt-3 grid gap-3",
                 p { "Settings last until reload. On Vercel, GitHub uses this site's relay by default. Other hosts connect directly unless you configure a proxy. Relays and proxies can read repository traffic and credentials. Saving replaces this host's settings. An empty token clears its credentials." }

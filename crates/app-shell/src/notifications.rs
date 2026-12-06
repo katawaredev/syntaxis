@@ -283,8 +283,8 @@ fn upsert(items: &mut Signal<Vec<AppNotification>>, notification: AppNotificatio
 }
 
 fn notification_age(timestamp: u64) -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    let now = web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .ok()
         .and_then(|duration| u64::try_from(duration.as_millis()).ok())
         .unwrap_or(timestamp);

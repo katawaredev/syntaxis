@@ -1,30 +1,12 @@
 use std::{fs, path::Path};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use syntaxis_workspace::{WorkspaceIcon, WorkspaceIconSymbol};
-
-const IMAGE_CANDIDATES: &[&str] = &[
-    "favicon.svg",
-    "favicon.ico",
-    "favicon.png",
-    "public/favicon.svg",
-    "public/favicon.ico",
-    "public/favicon.png",
-    "app/favicon.ico",
-    "app/favicon.png",
-    "app/icon.svg",
-    "app/icon.png",
-    "src/favicon.svg",
-    "src/favicon.ico",
-    "assets/icon.svg",
-    "assets/icon.png",
-    "assets/logo.svg",
-    "assets/logo.png",
-    ".idea/icon.svg",
-];
+use syntaxis_workspace::{
+    WORKSPACE_ICON_CANDIDATES, WorkspaceIcon, WorkspaceIconSymbol, workspace_icon_mime,
+};
 
 pub fn detect_workspace_icon(root: &Path) -> WorkspaceIcon {
-    for relative_path in IMAGE_CANDIDATES {
+    for relative_path in WORKSPACE_ICON_CANDIDATES {
         if let Some(data_url) = read_icon_data_url(&root.join(relative_path)) {
             return WorkspaceIcon::Image {
                 relative_path: (*relative_path).to_owned(),
@@ -91,12 +73,7 @@ fn read_icon_data_url(path: &Path) -> Option<String> {
     if !metadata.is_file() || metadata.len() > 128 * 1024 {
         return None;
     }
-    let mime = match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
-        "svg" => "image/svg+xml",
-        "png" => "image/png",
-        "ico" => "image/x-icon",
-        _ => return None,
-    };
+    let mime = workspace_icon_mime(path.file_name()?.to_str()?)?;
     Some(format!(
         "data:{mime};base64,{}",
         STANDARD.encode(fs::read(path).ok()?)
