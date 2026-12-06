@@ -3,7 +3,12 @@ services:
     name: syntaxis-wisp
     runtime: node
     plan: free
-    autoDeployTrigger: "off"
+    autoDeployTrigger: commit
+    buildFilter:
+      paths:
+        - services/wisp/**
+        - package.json
+        - bun.lock
     buildCommand: bun install --frozen-lockfile --ignore-scripts
     startCommand: node services/wisp/relay.mjs
     healthCheckPath: /health
