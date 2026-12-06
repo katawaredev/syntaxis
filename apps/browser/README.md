@@ -199,13 +199,14 @@ static host, run
 `<meta name="syntaxis-demo-wisp" content="wss://your-relay.example/wisp/">`
 to the deployed HTML head.
 
-The demo uses public HTTPS destinations on an allowlist covering GitHub,
+The Linux guest's demo relay allows HTTPS Git remotes at GitHub, GitLab.com,
+Bitbucket Cloud, Codeberg, and Azure Repos (`dev.azure.com`). It also allows
 common package registries, the shadcn registry, and
-[reviewed Pi provider hosts](../../services/wisp/provider-hosts.mjs).
-It shares a 16-connection limit. Render can suspend the Free service under
-heavy outbound traffic, and a sleeping instance may take about a minute to
-wake. Visitors can save another relay to use different destinations or avoid
-the shared demo's limits.
+[reviewed Pi provider hosts](../../services/wisp/provider-hosts.mjs). It shares
+a 16-connection limit. Render can suspend the Free service under heavy outbound
+traffic, and a sleeping instance may take about a minute to wake. Visitors can
+save another relay to use different destinations or avoid the shared demo's
+limits.
 
 ### Vercel Web Analytics
 

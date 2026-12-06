@@ -65,6 +65,10 @@ export const providerAccountHosts = {
   xai: ["auth.x.ai"],
 };
 
+// Public Git providers supported by HTTPS remotes in the Linux guest.
+// GitHub and its download hosts are configured separately in relay.mjs.
+export const wispGitHosts = ["bitbucket.org", "codeberg.org", "dev.azure.com", "gitlab.com"];
+
 export function hostsForProvider(provider) {
   return [...(providerModelHosts[provider] ?? []), ...(providerAccountHosts[provider] ?? [])];
 }

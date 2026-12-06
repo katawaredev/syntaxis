@@ -196,7 +196,11 @@ The local and demo relays use the same
 [reviewed Pi provider hosts](../services/wisp/provider-hosts.mjs). Review this
 list on each [Pi upgrade](pi-maintenance.md#browser-relay-provider-coverage).
 Static hosting serves the default Git and optional Node.js, Python and Pi
-package archives. Guest package managers use the configured relay for network requests.
+package archives. Guest package managers and HTTPS Git remotes use the
+configured relay for network requests. The local and demo relays allow HTTPS
+Git remotes through GitHub, GitLab.com, Bitbucket Cloud, Codeberg, and Azure
+Repos (`dev.azure.com`). SSH remotes and self-hosted Git domains need a custom
+relay.
 The Vercel build injects Web Analytics only into the browser deployment artifact
 when `VERCEL=1`; enable Web Analytics in that Vercel project's dashboard.
 Ordinary browser builds and the server app have no analytics integration.

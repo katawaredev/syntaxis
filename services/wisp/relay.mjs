@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { logging, server as wisp } from "@mercuryworkshop/wisp-js/server";
-import { wispProviderHosts } from "./provider-hosts.mjs";
+import { wispGitHosts, wispProviderHosts } from "./provider-hosts.mjs";
 
 // This relay carries HTTPS for common terminal workflows.
 Object.assign(wisp.options, {
@@ -9,6 +9,7 @@ Object.assign(wisp.options, {
     /^(github\.com|api\.github\.com|codeload\.github\.com|raw\.githubusercontent\.com|release-assets\.githubusercontent\.com)$/i,
     /^(registry\.npmjs\.org|dl-cdn\.alpinelinux\.org|pypi\.org|files\.pythonhosted\.org)$/i,
     /^(api\.nuget\.org|ui\.shadcn\.com)$/i,
+    ...wispGitHosts.map((host) => new RegExp(`^${RegExp.escape(host)}$`, "i")),
     ...wispProviderHosts.map((host) => new RegExp(`^${RegExp.escape(host)}$`, "i")),
   ],
   allow_direct_ip: false,

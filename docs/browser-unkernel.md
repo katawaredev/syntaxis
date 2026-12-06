@@ -44,7 +44,10 @@ bundled toolchains need to be installed in the guest.
 
 When opened on loopback, `just serve-browser` supplies a local Wisp relay for
 package downloads and remote Git commands. It allows the same public HTTPS
-destinations as the hosted demo, including Alpine, npm, PyPI and GitHub.
+destinations as the hosted demo, including Alpine, npm, PyPI, GitHub,
+GitLab.com, Bitbucket Cloud, Codeberg, and Azure Repos (`dev.azure.com`).
+Guest Git remotes use HTTPS; SSH remotes and self-hosted Git domains need a
+custom relay.
 To use a different relay, open **Settings → Wisp relay**, enter its `wss://` URL,
 save, and reload. The browser remembers the choice across workspaces on this
 site. Clearing it restores the workspace setting or the local development or
