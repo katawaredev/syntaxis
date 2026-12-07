@@ -97,11 +97,17 @@ export function createWorkspaceFs(root, changed = () => {}) {
           );
         }),
       write: async (offset, bytes) => {
+        // The guest may reuse or grow its WASM memory while this write waits
+        // behind another mutation or for createWritable(). Keep our own copy
+        // before crossing either async boundary.
+        // Reported on iOS Safari; treat this as a timing-sensitive buffer
+        // lifetime bug in our bridge, not expected Safari filesystem behavior.
+        const data = new Uint8Array(bytes);
         await update(async (writer) => {
           const position = flags.append ? (await handle.getFile()).size : offset;
-          await writer.write({ type: "write", position, data: bytes });
+          await writer.write({ type: "write", position, data });
         });
-        return bytes.length;
+        return data.length;
       },
       getattr: () => wrap(() => attr(path, handle)),
       setattr: async (attrs) => {

@@ -7,6 +7,8 @@ mod ai_resource_format;
 #[cfg(test)]
 mod ai_tool_text;
 #[cfg(target_arch = "wasm32")]
+mod beforeunload;
+#[cfg(target_arch = "wasm32")]
 mod bridge;
 #[cfg(target_arch = "wasm32")]
 mod files;
@@ -98,6 +100,7 @@ pub fn services() -> AppServices {
             .with_runtime_status(Rc::new(BrowserWorkspaceCatalog))
             .with_files(
                 FilesPorts::new(files, search, session)
+                    .with_beforeunload(Rc::new(beforeunload::BrowserFilesBeforeUnload))
                     .with_language_services(Rc::new(language_services::BrowserLanguageServices {
                         events: workspace_events.clone(),
                     }))

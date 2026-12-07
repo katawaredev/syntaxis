@@ -51,7 +51,9 @@ pub use loading::{
 pub use mutations::{
     FileAction, FileActionDialog, FileMutationOutcome, execute_file_action, suggested_destination,
 };
-pub use ports::{FilesPorts, FilesSessionPort, ImagePreviewPort, WorkspaceSearchPort};
+pub use ports::{
+    FilesBeforeUnloadPort, FilesPorts, FilesSessionPort, ImagePreviewPort, WorkspaceSearchPort,
+};
 pub use query::FilesQuery;
 pub use reference::format_file_reference;
 pub use search::{

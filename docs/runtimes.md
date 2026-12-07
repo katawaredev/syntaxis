@@ -25,6 +25,10 @@ In both runtimes, **Files → Show HTML preview** renders the current editor buf
 including unsaved changes. The sandbox blocks scripts and network resources.
 Styles in the document and embedded data images work in this view.
 
+Browser clients of both runtimes warn before a page unload while Files has
+unsaved buffers. Switching workspace modules keeps those buffers in memory and
+does not prompt. The browser controls the warning text and whether it appears.
+
 Browser dev-server previews keep their live page and connection when switching
 modules in the same workspace. Leaving the workspace or reloading the browser app
 ends the connection. The server app restores its active server connection when

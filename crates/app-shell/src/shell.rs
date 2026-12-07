@@ -1,6 +1,7 @@
 use crate::{AiQuery, Route};
 use dioxus::prelude::*;
-use syntaxis_module_files::{FilesController, FilesQuery, FilesUiState};
+use syntaxis_app_contracts::PortHandle;
+use syntaxis_module_files::{FilesBeforeUnloadPort, FilesController, FilesQuery, FilesUiState};
 use syntaxis_module_terminal::TerminalQuery;
 use syntaxis_ui::prelude::{
     AppIcon, Button, ButtonKind, DialogActions, DialogForm, Icon, Modal, ProjectIcon,
@@ -26,18 +27,25 @@ pub fn WorkspaceShellFrame(
     let mut pending_navigation = use_signal(|| None::<Route>);
     let dirty = files_ui.has_dirty();
     let navigator = use_navigator();
+    let beforeunload = use_context::<crate::AppServices>()
+        .files()
+        .and_then(|files| files.beforeunload())
+        .cloned();
+    use_beforeunload_guard(files_ui, beforeunload);
     rsx! {
         document::Title { "{page_title}" }
         main { class: "app-viewport flex w-full flex-col overflow-hidden",
             SkipLink { target_id: "workspace-main-content" }
             WorkspaceHeader {
-                Link {
+                // Leaving this shell drops its in-memory Files controller.
+                button {
                     class: "inline-flex size-8.5 items-center justify-center rounded-lg text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
-                    to: Route::Home {},
-                    onclick: move |event: MouseEvent| {
+                    r#type: "button",
+                    onclick: move |_| {
                         if dirty {
-                            event.prevent_default();
                             pending_navigation.set(Some(Route::Home {}));
+                        } else {
+                            navigator.push(Route::Home {});
                         }
                     },
                     title: "Back to projects",
@@ -55,12 +63,13 @@ pub fn WorkspaceShellFrame(
                 }
             }
             div { id: "workspace-main-content", tabindex: "-1", class: "min-h-0 flex-1 overflow-hidden", {children} }
+            // The Files controller stays mounted while switching workspace modules.
             WorkspaceModuleNav {
-                ShellNavItem { label: "Files", icon: AppIcon::Folder, active: active == WorkspaceSection::Files, to: Route::Files { slug: slug.clone(), query: FilesQuery::default() }, dirty, pending_navigation }
-                ShellNavItem { label: "Terminal", icon: AppIcon::Terminal, active: active == WorkspaceSection::Terminal, to: Route::Terminal { slug: slug.clone(), query: TerminalQuery::default() }, dirty, pending_navigation }
-                ShellNavItem { label: "Git", icon: AppIcon::GitBranch, active: active == WorkspaceSection::Git, to: Route::Git { slug: slug.clone() }, dirty, pending_navigation }
-                ShellNavItem { label: "Preview", icon: AppIcon::Eye, active: active == WorkspaceSection::Preview, to: Route::Preview { slug: slug.clone() }, dirty, pending_navigation }
-                ShellNavItem { label: "AI", icon: AppIcon::Bot, active: active == WorkspaceSection::Ai, to: Route::Ai { slug: slug.clone(), query: AiQuery::default() }, dirty, pending_navigation }
+                ShellNavItem { label: "Files", icon: AppIcon::Folder, active: active == WorkspaceSection::Files, to: Route::Files { slug: slug.clone(), query: FilesQuery::default() } }
+                ShellNavItem { label: "Terminal", icon: AppIcon::Terminal, active: active == WorkspaceSection::Terminal, to: Route::Terminal { slug: slug.clone(), query: TerminalQuery::default() } }
+                ShellNavItem { label: "Git", icon: AppIcon::GitBranch, active: active == WorkspaceSection::Git, to: Route::Git { slug: slug.clone() } }
+                ShellNavItem { label: "Preview", icon: AppIcon::Eye, active: active == WorkspaceSection::Preview, to: Route::Preview { slug: slug.clone() } }
+                ShellNavItem { label: "AI", icon: AppIcon::Bot, active: active == WorkspaceSection::Ai, to: Route::Ai { slug: slug.clone(), query: AiQuery::default() } }
             }
         }
         if let Some(target) = pending_navigation() {
@@ -84,27 +93,32 @@ pub fn WorkspaceShellFrame(
     }
 }
 
+fn use_beforeunload_guard(
+    files_ui: FilesUiState,
+    beforeunload: Option<PortHandle<dyn FilesBeforeUnloadPort>>,
+) {
+    let effect_beforeunload = beforeunload.clone();
+    use_effect(move || {
+        let dirty = files_ui.has_dirty();
+        if let Some(beforeunload) = &effect_beforeunload {
+            beforeunload.set_dirty(dirty);
+        }
+    });
+
+    use_drop(move || {
+        if let Some(beforeunload) = beforeunload {
+            beforeunload.set_dirty(false);
+        }
+    });
+}
+
 #[component]
-fn ShellNavItem(
-    label: String,
-    icon: AppIcon,
-    active: bool,
-    to: Route,
-    dirty: bool,
-    mut pending_navigation: Signal<Option<Route>>,
-) -> Element {
-    let guarded_target = to.clone();
+fn ShellNavItem(label: String, icon: AppIcon, active: bool, to: Route) -> Element {
     rsx! {
         Link {
             class: if active { "flex w-26 flex-col items-center justify-center gap-1 border-t-2 border-transparent bg-transparent px-2.5 pt-2 pb-1.5 text-foreground max-md:w-1/5 max-md:pb-2" } else { "flex w-26 flex-col items-center justify-center gap-1 border-t-2 border-transparent bg-transparent px-2.5 pt-2 pb-1.5 text-muted-foreground hover:bg-accent/50 hover:text-foreground max-md:w-1/5 max-md:pb-2" },
             "aria-current": if active { "page" },
             to,
-            onclick: move |event: MouseEvent| {
-                if dirty && !active {
-                    event.prevent_default();
-                    pending_navigation.set(Some(guarded_target.clone()));
-                }
-            },
             span { class: "h-5 text-base leading-5", Icon { icon, size: 18 } }
             small { class: "text-[10px]", "{label}" }
         }

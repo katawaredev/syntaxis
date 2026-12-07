@@ -4,11 +4,61 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use dioxus::prelude::document;
 use syntaxis_app_contracts::{AppError, AppErrorCode, ErrorSource, RetryAdvice};
 #[cfg(target_arch = "wasm32")]
+use syntaxis_module_files::FilesBeforeUnloadPort;
+#[cfg(target_arch = "wasm32")]
 use syntaxis_module_files::ImageSourceCleanup;
 use syntaxis_module_files::{FilesClipboardPort, ImagePreviewPort, ImageSource};
 use syntaxis_module_terminal::TerminalSessionPort;
 use syntaxis_terminal::SessionId;
 use syntaxis_workspace::WorkspaceId;
+
+#[cfg(target_arch = "wasm32")]
+use std::cell::RefCell;
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen::{JsCast, closure::Closure};
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    static BEFORE_UNLOAD_HANDLER: RefCell<
+        Option<Closure<dyn FnMut(web_sys::BeforeUnloadEvent)>>,
+    > = RefCell::new(None);
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct BrowserFilesBeforeUnload;
+
+#[cfg(target_arch = "wasm32")]
+impl FilesBeforeUnloadPort for BrowserFilesBeforeUnload {
+    fn set_dirty(&self, dirty: bool) {
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        BEFORE_UNLOAD_HANDLER.with_borrow_mut(|handler| {
+            if dirty && handler.is_none() {
+                let callback = Closure::wrap(Box::new(|event: web_sys::BeforeUnloadEvent| {
+                    event.prevent_default();
+                    event.set_return_value(" ");
+                })
+                    as Box<dyn FnMut(web_sys::BeforeUnloadEvent)>);
+                if window
+                    .add_event_listener_with_callback(
+                        "beforeunload",
+                        callback.as_ref().unchecked_ref(),
+                    )
+                    .is_ok()
+                {
+                    *handler = Some(callback);
+                }
+            } else if !dirty && let Some(callback) = handler.take() {
+                let _ = window.remove_event_listener_with_callback(
+                    "beforeunload",
+                    callback.as_ref().unchecked_ref(),
+                );
+            }
+        });
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BrowserClipboard;

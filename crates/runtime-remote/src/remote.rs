@@ -290,6 +290,7 @@ where
         });
         let session = Rc::new(RemoteFilesSession { transport });
         FilesPorts::new(files, search, session)
+            .with_beforeunload(Rc::new(crate::browser::BrowserFilesBeforeUnload))
     }
     #[cfg(not(target_arch = "wasm32"))]
     {

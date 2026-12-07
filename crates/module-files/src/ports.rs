@@ -29,6 +29,11 @@ pub trait FilesSessionPort: Send + Sync {
     async fn save(&self, workspace_id: &WorkspaceId, session: FileSession) -> Result<(), AppError>;
 }
 
+/// Lets a runtime guard page unloads while Files has unsaved documents.
+pub trait FilesBeforeUnloadPort: Send + Sync {
+    fn set_dirty(&self, dirty: bool);
+}
+
 #[derive(Clone)]
 pub struct FilesPorts {
     files: PortHandle<dyn WorkspaceFiles>,
@@ -37,6 +42,7 @@ pub struct FilesPorts {
     git: Option<PortHandle<dyn FileGitPort>>,
     language_services: Option<PortHandle<dyn LanguageServicesPort>>,
     clipboard: Option<PortHandle<dyn FilesClipboardPort>>,
+    beforeunload: Option<PortHandle<dyn FilesBeforeUnloadPort>>,
     transfer: Option<PortHandle<dyn WorkspaceTransferPort>>,
     local_folders: Option<PortHandle<dyn LocalFolderPermissionPort>>,
     image_preview: Option<PortHandle<dyn ImagePreviewPort>>,
@@ -55,6 +61,7 @@ impl FilesPorts {
             git: None,
             language_services: None,
             clipboard: None,
+            beforeunload: None,
             transfer: None,
             local_folders: None,
             image_preview: None,
@@ -104,6 +111,19 @@ impl FilesPorts {
 
     pub fn clipboard(&self) -> Option<&PortHandle<dyn FilesClipboardPort>> {
         self.clipboard.as_ref()
+    }
+
+    #[must_use]
+    pub fn with_beforeunload(
+        mut self,
+        beforeunload: PortHandle<dyn FilesBeforeUnloadPort>,
+    ) -> Self {
+        self.beforeunload = Some(beforeunload);
+        self
+    }
+
+    pub fn beforeunload(&self) -> Option<&PortHandle<dyn FilesBeforeUnloadPort>> {
+        self.beforeunload.as_ref()
     }
 
     #[must_use]

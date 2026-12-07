@@ -68,7 +68,16 @@ webpki-roots = { version = "1.0.12", optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3.107"
-web-sys = { version = "0.3.107", features = ["Blob", "BlobPropertyBag", "Url"] }
+wasm-bindgen = "0.2.130"
+web-sys = { version = "0.3.107", features = [
+  "BeforeUnloadEvent",
+  "Blob",
+  "BlobPropertyBag",
+  "Event",
+  "EventTarget",
+  "Url",
+  "Window",
+] }
 
 [features]
 host = ["dep:syntaxis-workspace-host", "dep:tokio"]
