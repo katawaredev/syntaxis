@@ -1,3 +1,5 @@
+import { policiesAllowFrame } from "./frame-policy.js";
+
 const leases = new Map();
 const startupTimeoutMs = 30_000;
 const connectionTimeoutMs = 3_000;
@@ -11,6 +13,26 @@ const guestHeaders = [
   "last-modified",
   "location",
 ];
+
+let pagePolicies;
+
+// The page's Content-Security-Policies: meta tags plus the response header.
+function framePolicies() {
+  pagePolicies ??= (async () => {
+    const policies = [
+      ...document.querySelectorAll('meta[http-equiv="Content-Security-Policy" i]'),
+    ].map((meta) => meta.content);
+    try {
+      const response = await fetch(location.href, { method: "HEAD", cache: "no-store" });
+      const header = response.headers.get("content-security-policy");
+      if (header) policies.push(...header.split(","));
+    } catch {
+      // Without the header, let the frame load and the browser decide.
+    }
+    return policies;
+  })();
+  return pagePolicies;
+}
 
 function stripAnsiSequences(value) {
   let output = "";
@@ -122,6 +144,11 @@ export async function openGuestPreview(context, port, previewOrigin) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error("Enter a Linux server port from 1 to 65535.");
   }
+  if (!policiesAllowFrame(await framePolicies(), origin, new URL(location.href))) {
+    throw new Error(
+      `This deployment's Content-Security-Policy blocks the preview origin ${origin.origin}. Add it to frame-src in the browser app's CSP, such as apps/browser/vercel.json.`,
+    );
+  }
   const active = context.previewProcess;
   const run = active ?? context.lastPreviewRun;
   const startupSignal = active?.startup.signal;
@@ -167,13 +194,25 @@ export function closeGuestPreviews(context) {
   for (const [id, lease] of leases) if (lease.context === context) closeGuestPreview(id);
 }
 
+function previewFrame(id) {
+  return document.querySelector(`iframe[data-guest-preview="${id}"]`);
+}
+
 globalThis.addEventListener?.("message", (event) => {
-  const { type, id } = event.data ?? {};
-  if (type !== "syntaxis-preview-ready" || typeof id !== "string") return;
+  const { type } = event.data ?? {};
+  let { id } = event.data ?? {};
+  if (type !== "syntaxis-preview-ready") return;
+  // A frame reconnecting after its preview worker restarted does not know its
+  // lease; find the lease by the frame that asked.
+  if (id === null) {
+    id = [...leases.keys()].find((key) => previewFrame(key)?.contentWindow === event.source);
+  }
+  if (typeof id !== "string") return;
   const lease = leases.get(id);
-  if (!lease || lease.channel || lease.origin !== event.origin) return;
-  const iframe = document.querySelector(`iframe[data-guest-preview="${id}"]`);
+  if (!lease || lease.origin !== event.origin) return;
+  const iframe = previewFrame(id);
   if (iframe?.contentWindow !== event.source) return;
+  lease.channel?.close();
   const channel = new MessageChannel();
   lease.channel = channel.port1;
   channel.port1.onmessage = async ({ data }) => {
@@ -196,19 +235,25 @@ globalThis.addEventListener?.("message", (event) => {
         await response.body?.cancel();
         throw new Error("The guest server returned an unsupported compressed HTTP response.");
       }
-      channelPort.postMessage(
-        {
-          requestId,
-          url: url.href,
-          status: response.status,
-          headers: guestHeaders.flatMap((name) => {
-            const value = response.headers.get(name);
-            return value === null ? [] : [[name, value]];
-          }),
-          body: response.body,
-        },
-        response.body ? [response.body] : [],
-      );
+      const message = {
+        requestId,
+        url: url.href,
+        status: response.status,
+        headers: guestHeaders.flatMap((name) => {
+          const value = response.headers.get(name);
+          return value === null ? [] : [[name, value]];
+        }),
+      };
+      try {
+        channelPort.postMessage(
+          { ...message, body: response.body },
+          response.body ? [response.body] : [],
+        );
+      } catch (error) {
+        if (error?.name !== "DataCloneError") throw error;
+        // Browsers that cannot transfer streams receive the whole body.
+        channelPort.postMessage({ ...message, body: await response.blob() });
+      }
     } catch (error) {
       channelPort.postMessage({ requestId, error: error.message ?? String(error) });
     }

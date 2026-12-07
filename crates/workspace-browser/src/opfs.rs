@@ -46,6 +46,22 @@ extern "C" {
         handle: &PermissionFileSystemHandle,
         options: &FileSystemRemoveOptions,
     ) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(extends = FileSystemHandle, js_name = FileSystemHandle)]
+    type MovableHandle;
+    // move() is missing in some browsers and for some handle kinds; a catching
+    // binding reports that as an error so the caller can copy instead.
+    #[wasm_bindgen(catch, method, js_name = move)]
+    fn move_to(
+        handle: &MovableHandle,
+        destination: &FileSystemDirectoryHandle,
+        name: &str,
+    ) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(extends = FileSystemFileHandle, js_name = FileSystemFileHandle)]
+    type WritableFileHandle;
+    // Safari before 26 has no createWritable(). A catching binding turns the
+    // missing method into an error instead of a JavaScript exception in WASM.
+    #[wasm_bindgen(catch, method, js_name = createWritable)]
+    fn create_writable(handle: &WritableFileHandle) -> Result<Promise, JsValue>;
 }
 /// State of a local directory handle restored from browser storage.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -69,7 +85,8 @@ pub struct SelectedDirectory {
 ///
 /// This is intentionally a zero-sized adapter. Browser handles never enter Rust
 /// application state and are reacquired for each operation, keeping the shared
-/// `WorkspaceFiles` boundary platform-neutral.
+/// `WorkspaceFiles` boundary platform-neutral. Each operation resolves the active
+/// project root once, so switching projects cannot redirect the rest of it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct OpfsWorkspaceFiles;
 /// Returns whether this browser exposes the user-visible directory picker.
@@ -361,7 +378,7 @@ impl WorkspaceFiles for OpfsWorkspaceFiles {
         _workspace: &WorkspaceRecord,
         path: &RelativePath,
     ) -> WorkspaceResult<Vec<FileEntry>> {
-        let directory = resolve_directory(path).await?;
+        let directory = resolve_directory(&opfs_root().await?, path).await?;
         let iterator = directory.values();
         let mut entries = Vec::new();
         loop {
@@ -381,7 +398,12 @@ impl WorkspaceFiles for OpfsWorkspaceFiles {
             let handle = Reflect::get(&result, &JsValue::from_str("value"))
                 .map_err(|error| browser_error("Could not read a directory entry", error))?
                 .unchecked_into::<FileSystemHandle>();
-            entries.push(entry_from_handle(path, handle).await?);
+            match entry_from_handle(path, handle).await {
+                Ok(entry) => entries.push(entry),
+                // Guest processes can delete files while the explorer lists them.
+                Err(error) if error.code == ErrorCode::NotFound => {}
+                Err(error) => return Err(error),
+            }
         }
         entries.sort_by(|left, right| {
             entry_rank(left.kind)
@@ -404,7 +426,7 @@ impl WorkspaceFiles for OpfsWorkspaceFiles {
                 version: None,
             });
         }
-        let (parent, name) = resolve_parent(path).await?;
+        let (parent, name) = resolve_parent(&opfs_root().await?, path).await?;
         if let Ok(handle) = get_file_handle(&parent, &name, false).await {
             return entry_from_file_handle(path.clone(), name, handle).await;
         }
@@ -423,19 +445,17 @@ impl WorkspaceFiles for OpfsWorkspaceFiles {
         path: &RelativePath,
         max_bytes: u64,
     ) -> WorkspaceResult<TextFile> {
-        let file = open_file(path).await?;
-        let version = file_version(&file)?;
-        ensure_size(version.length, max_bytes)?;
-        let content = JsFuture::from(file.text())
-            .await
-            .map_err(|error| browser_error("Could not read the file", error))?
-            .as_string()
-            .ok_or_else(|| {
-                WorkspaceError::new(
-                    ErrorCode::UnsupportedEncoding,
-                    "The selected file is not valid text.",
-                )
-            })?;
+        // Blob.text() replaces invalid UTF-8 and drops a BOM, so saving such a
+        // document would rewrite its bytes. Decode strictly, as the server does,
+        // so binary and non-UTF-8 files open as unsupported instead.
+        let BinaryFile { content, version } =
+            read_binary_file(open_file(&opfs_root().await?, path).await?, max_bytes).await?;
+        let content = String::from_utf8(content).map_err(|_| {
+            WorkspaceError::new(
+                ErrorCode::UnsupportedEncoding,
+                "The file is not valid UTF-8 text.",
+            )
+        })?;
         Ok(TextFile { content, version })
     }
     async fn read_binary(
@@ -444,14 +464,14 @@ impl WorkspaceFiles for OpfsWorkspaceFiles {
         path: &RelativePath,
         max_bytes: u64,
     ) -> WorkspaceResult<BinaryFile> {
-        read_binary_file(open_file(path).await?, max_bytes).await
+        read_binary_file(open_file(&opfs_root().await?, path).await?, max_bytes).await
     }
     async fn create_file(
         &self,
         _workspace: &WorkspaceRecord,
         path: &RelativePath,
     ) -> WorkspaceResult<FileEntry> {
-        let (parent, name) = resolve_parent(path).await?;
+        let (parent, name) = resolve_parent(&opfs_root().await?, path).await?;
         let handle = get_file_handle(&parent, &name, true).await?;
         entry_from_file_handle(path.clone(), name, handle).await
     }
@@ -460,7 +480,7 @@ impl WorkspaceFiles for OpfsWorkspaceFiles {
         _workspace: &WorkspaceRecord,
         path: &RelativePath,
     ) -> WorkspaceResult<FileEntry> {
-        let (parent, name) = resolve_parent(path).await?;
+        let (parent, name) = resolve_parent(&opfs_root().await?, path).await?;
         get_directory_handle(&parent, &name, true).await?;
         Ok(FileEntry {
             path: path.clone(),
@@ -476,7 +496,7 @@ impl WorkspaceFiles for OpfsWorkspaceFiles {
         source: &RelativePath,
         destination: &RelativePath,
     ) -> WorkspaceResult<()> {
-        copy_entry(source, destination).await
+        copy_entry(&opfs_root().await?, source, destination).await
     }
     async fn move_entry(
         &self,
@@ -484,15 +504,14 @@ impl WorkspaceFiles for OpfsWorkspaceFiles {
         source: &RelativePath,
         destination: &RelativePath,
     ) -> WorkspaceResult<()> {
-        copy_entry(source, destination).await?;
-        delete_entry(source).await
+        move_entry(&opfs_root().await?, source, destination).await
     }
     async fn delete(
         &self,
         _workspace: &WorkspaceRecord,
         path: &RelativePath,
     ) -> WorkspaceResult<()> {
-        delete_entry(path).await
+        delete_entry(&opfs_root().await?, path).await
     }
     async fn write_text(
         &self,
@@ -504,7 +523,7 @@ impl WorkspaceFiles for OpfsWorkspaceFiles {
     ) -> WorkspaceResult<FileVersion> {
         let length = u64::try_from(content.len()).unwrap_or(u64::MAX);
         ensure_size(length, max_bytes)?;
-        write_file(path, content.as_bytes(), expected).await
+        write_file(&opfs_root().await?, path, content.as_bytes(), expected).await
     }
     async fn write_binary(
         &self,
@@ -515,10 +534,14 @@ impl WorkspaceFiles for OpfsWorkspaceFiles {
     ) -> WorkspaceResult<FileVersion> {
         let length = u64::try_from(content.len()).unwrap_or(u64::MAX);
         ensure_size(length, max_bytes)?;
-        write_file(path, content, None).await
+        write_file(&opfs_root().await?, path, content, None).await
     }
 }
-async fn copy_entry(source: &RelativePath, destination: &RelativePath) -> WorkspaceResult<()> {
+async fn copy_entry(
+    root: &FileSystemDirectoryHandle,
+    source: &RelativePath,
+    destination: &RelativePath,
+) -> WorkspaceResult<()> {
     reject_root_operation(source)?;
     reject_root_operation(destination)?;
     if source == destination {
@@ -526,34 +549,34 @@ async fn copy_entry(source: &RelativePath, destination: &RelativePath) -> Worksp
             "Source and destination must be different.",
         ));
     }
-    if entry_exists(destination).await {
+    if entry_exists(root, destination).await {
         return Err(WorkspaceError::new(
             ErrorCode::AlreadyExists,
             "The destination already exists.",
         ));
     }
-    let source_kind = entry_kind(source).await?;
+    let source_kind = entry_kind(root, source).await?;
     if source_kind == EntryKind::File {
-        return copy_file(source, destination).await;
+        return copy_file(root, source, destination).await;
     }
     if is_descendant(destination, source) {
         return Err(WorkspaceError::invalid_path(
             "A directory cannot be copied inside itself.",
         ));
     }
-    create_directory_path(destination).await?;
+    create_directory_path(root, destination).await?;
     let mut pending = vec![(source.clone(), destination.clone())];
     while let Some((source_directory, destination_directory)) = pending.pop() {
-        for handle in directory_handles(&source_directory).await? {
+        for handle in directory_handles(root, &source_directory).await? {
             let name = handle.name();
             let child_source = child_path(&source_directory, &name)?;
             let child_destination = child_path(&destination_directory, &name)?;
             match handle.kind() {
                 FileSystemHandleKind::File => {
-                    copy_file(&child_source, &child_destination).await?;
+                    copy_file(root, &child_source, &child_destination).await?;
                 }
                 FileSystemHandleKind::Directory => {
-                    create_directory_path(&child_destination).await?;
+                    create_directory_path(root, &child_destination).await?;
                     pending.push((child_source, child_destination));
                 }
                 _ => {
@@ -564,51 +587,125 @@ async fn copy_entry(source: &RelativePath, destination: &RelativePath) -> Worksp
     }
     Ok(())
 }
-async fn copy_file(source: &RelativePath, destination: &RelativePath) -> WorkspaceResult<()> {
-    let file = open_file(source).await?;
+async fn copy_file(
+    root: &FileSystemDirectoryHandle,
+    source: &RelativePath,
+    destination: &RelativePath,
+) -> WorkspaceResult<()> {
+    let file = open_file(root, source).await?;
     let buffer = JsFuture::from(file.array_buffer())
         .await
         .map_err(|error| browser_error("Could not copy the file", error))?;
-    write_file(destination, &Uint8Array::new(&buffer).to_vec(), None).await?;
+    write_file(root, destination, &Uint8Array::new(&buffer).to_vec(), None).await?;
     Ok(())
 }
-async fn create_directory_path(path: &RelativePath) -> WorkspaceResult<()> {
-    let (parent, name) = resolve_parent(path).await?;
+async fn create_directory_path(
+    root: &FileSystemDirectoryHandle,
+    path: &RelativePath,
+) -> WorkspaceResult<()> {
+    let (parent, name) = resolve_parent(root, path).await?;
     get_directory_handle(&parent, &name, true).await?;
     Ok(())
 }
-async fn delete_entry(path: &RelativePath) -> WorkspaceResult<()> {
-    reject_root_operation(path)?;
-    if entry_kind(path).await? == EntryKind::Directory {
-        let mut pending = vec![path.clone()];
-        let mut directories = Vec::new();
-        while let Some(directory) = pending.pop() {
-            directories.push(directory.clone());
-            for handle in directory_handles(&directory).await? {
-                let child = child_path(&directory, &handle.name())?;
-                if handle.kind() == FileSystemHandleKind::Directory {
-                    pending.push(child);
-                } else {
-                    remove_entry(&child).await?;
-                }
-            }
-        }
-        for directory in directories.into_iter().rev() {
-            remove_entry(&directory).await?;
-        }
-        return Ok(());
+/// Moves with the browser's native `move()`, which is atomic, and falls back to
+/// copy then delete where the browser or handle kind does not support it.
+async fn move_entry(
+    root: &FileSystemDirectoryHandle,
+    source: &RelativePath,
+    destination: &RelativePath,
+) -> WorkspaceResult<()> {
+    reject_root_operation(source)?;
+    reject_root_operation(destination)?;
+    if source == destination {
+        return Err(WorkspaceError::invalid_path(
+            "Source and destination must be different.",
+        ));
     }
-    remove_entry(path).await
+    if is_descendant(destination, source) {
+        return Err(WorkspaceError::invalid_path(
+            "A directory cannot be moved inside itself.",
+        ));
+    }
+    let (source_parent, source_name) = resolve_parent(root, source).await?;
+    let handle = entry_handle(&source_parent, &source_name).await?;
+    let (destination_parent, destination_name) = resolve_parent(root, destination).await?;
+    // A case-insensitive device folder finds `Readme` when asked for `README`.
+    let mut case_only = false;
+    if let Ok(existing) = entry_handle(&destination_parent, &destination_name).await {
+        case_only = source.as_str().to_lowercase() == destination.as_str().to_lowercase()
+            && JsFuture::from(handle.is_same_entry(&existing))
+                .await
+                .ok()
+                .and_then(|same| same.as_bool())
+                .unwrap_or(false);
+        if !case_only {
+            return Err(WorkspaceError::new(
+                ErrorCode::AlreadyExists,
+                "The destination already exists.",
+            ));
+        }
+    }
+    match handle
+        .unchecked_ref::<MovableHandle>()
+        .move_to(&destination_parent, &destination_name)
+    {
+        Ok(moving) => match JsFuture::from(moving).await {
+            Ok(_) => return Ok(()),
+            Err(error) if !move_unsupported(&error) => {
+                return Err(browser_error("Could not move the entry", error));
+            }
+            Err(_) => {}
+        },
+        Err(error) if !move_unsupported(&error) => {
+            return Err(browser_error("Could not move the entry", error));
+        }
+        Err(_) => {}
+    }
+    if case_only {
+        return Err(not_available(
+            "This browser cannot change only the letter case of a name. Rename it to a different name first.",
+        ));
+    }
+    copy_entry(root, source, destination).await?;
+    delete_entry(root, source).await
 }
-async fn remove_entry(path: &RelativePath) -> WorkspaceResult<()> {
-    let (parent, name) = resolve_parent(path).await?;
-    JsFuture::from(parent.remove_entry(&name))
+fn move_unsupported(error: &JsValue) -> bool {
+    let name = Reflect::get(error, &JsValue::from_str("name"))
+        .ok()
+        .and_then(|name| name.as_string());
+    matches!(name.as_deref(), Some("NotSupportedError" | "TypeError"))
+}
+async fn entry_handle(
+    parent: &FileSystemDirectoryHandle,
+    name: &str,
+) -> WorkspaceResult<FileSystemHandle> {
+    if let Ok(file) = get_file_handle(parent, name, false).await {
+        return Ok(file.unchecked_into());
+    }
+    Ok(get_directory_handle(parent, name, false)
+        .await?
+        .unchecked_into())
+}
+/// Deletes with one recursive browser call rather than entry by entry, which
+/// took minutes for a large directory such as `node_modules`.
+async fn delete_entry(
+    root: &FileSystemDirectoryHandle,
+    path: &RelativePath,
+) -> WorkspaceResult<()> {
+    reject_root_operation(path)?;
+    let (parent, name) = resolve_parent(root, path).await?;
+    let options = FileSystemRemoveOptions::new();
+    options.set_recursive(true);
+    JsFuture::from(parent.remove_entry_with_options(&name, &options))
         .await
         .map_err(|error| browser_error("Could not delete the entry", error))?;
     Ok(())
 }
-async fn entry_kind(path: &RelativePath) -> WorkspaceResult<EntryKind> {
-    let (parent, name) = resolve_parent(path).await?;
+async fn entry_kind(
+    root: &FileSystemDirectoryHandle,
+    path: &RelativePath,
+) -> WorkspaceResult<EntryKind> {
+    let (parent, name) = resolve_parent(root, path).await?;
     if get_file_handle(&parent, &name, false).await.is_ok() {
         Ok(EntryKind::File)
     } else {
@@ -616,15 +713,18 @@ async fn entry_kind(path: &RelativePath) -> WorkspaceResult<EntryKind> {
         Ok(EntryKind::Directory)
     }
 }
-async fn entry_exists(path: &RelativePath) -> bool {
-    let Ok((parent, name)) = resolve_parent(path).await else {
+async fn entry_exists(root: &FileSystemDirectoryHandle, path: &RelativePath) -> bool {
+    let Ok((parent, name)) = resolve_parent(root, path).await else {
         return false;
     };
     get_file_handle(&parent, &name, false).await.is_ok()
         || get_directory_handle(&parent, &name, false).await.is_ok()
 }
-async fn directory_handles(path: &RelativePath) -> WorkspaceResult<Vec<FileSystemHandle>> {
-    let directory = resolve_directory(path).await?;
+async fn directory_handles(
+    root: &FileSystemDirectoryHandle,
+    path: &RelativePath,
+) -> WorkspaceResult<Vec<FileSystemHandle>> {
+    let directory = resolve_directory(root, path).await?;
     let iterator = directory.values();
     let mut handles = Vec::new();
     loop {
@@ -689,22 +789,19 @@ pub(crate) async fn private_storage_root() -> WorkspaceResult<FileSystemDirector
         .map_err(|error| browser_error("Browser storage is unavailable", error))?;
     Ok(value.unchecked_into())
 }
-async fn resolve_directory(path: &RelativePath) -> WorkspaceResult<FileSystemDirectoryHandle> {
-    let mut directory = opfs_root().await?;
+async fn resolve_directory(
+    root: &FileSystemDirectoryHandle,
+    path: &RelativePath,
+) -> WorkspaceResult<FileSystemDirectoryHandle> {
+    let mut directory = root.clone();
     for segment in segments(path) {
         directory = get_directory_handle(&directory, segment, false).await?;
     }
     Ok(directory)
 }
 async fn resolve_parent(
+    root: &FileSystemDirectoryHandle,
     path: &RelativePath,
-) -> WorkspaceResult<(FileSystemDirectoryHandle, String)> {
-    resolve_parent_in(path, None).await
-}
-
-async fn resolve_parent_in(
-    path: &RelativePath,
-    root: Option<&FileSystemDirectoryHandle>,
 ) -> WorkspaceResult<(FileSystemDirectoryHandle, String)> {
     if path.is_root() {
         return Err(WorkspaceError::new(
@@ -717,17 +814,14 @@ async fn resolve_parent_in(
         .pop()
         .ok_or_else(|| WorkspaceError::invalid_path("A file name is required."))?
         .to_owned();
-    let mut directory = match root {
-        Some(directory) => directory.clone(),
-        None => opfs_root().await?,
-    };
+    let mut directory = root.clone();
     for segment in parts {
         directory = get_directory_handle(&directory, segment, false).await?;
     }
     Ok((directory, name))
 }
-async fn open_file(path: &RelativePath) -> WorkspaceResult<File> {
-    let (parent, name) = resolve_parent(path).await?;
+async fn open_file(root: &FileSystemDirectoryHandle, path: &RelativePath) -> WorkspaceResult<File> {
+    let (parent, name) = resolve_parent(root, path).await?;
     file_from_directory(&parent, &name).await
 }
 
@@ -751,7 +845,7 @@ pub async fn read_project_file(
     path: &RelativePath,
     max_bytes: u64,
 ) -> WorkspaceResult<BinaryFile> {
-    let (parent, name) = resolve_parent_in(path, Some(root)).await?;
+    let (parent, name) = resolve_parent(root, path).await?;
     read_binary_file(file_from_directory(&parent, &name).await?, max_bytes).await
 }
 
@@ -829,12 +923,14 @@ async fn entry_from_file_handle(
     })
 }
 async fn write_file(
+    root: &FileSystemDirectoryHandle,
     path: &RelativePath,
     content: &[u8],
     expected: Option<&FileVersion>,
 ) -> WorkspaceResult<FileVersion> {
+    let (parent, name) = resolve_parent(root, path).await?;
     if let Some(expected) = expected {
-        let current = file_version(&open_file(path).await?)?;
+        let current = file_version(&file_from_directory(&parent, &name).await?)?;
         if &current != expected {
             return Err(WorkspaceError::new(
                 ErrorCode::Conflict,
@@ -842,10 +938,9 @@ async fn write_file(
             ));
         }
     }
-    let (parent, name) = resolve_parent(path).await?;
     let handle = get_file_handle(&parent, &name, true).await?;
     write_file_to_handle(&handle, content).await?;
-    file_version(&open_file(path).await?)
+    file_version(&file_from_directory(&parent, &name).await?)
 }
 
 pub(crate) async fn write_project_entry(
@@ -869,20 +964,38 @@ async fn write_file_to_handle(
     handle: &FileSystemFileHandle,
     content: &[u8],
 ) -> WorkspaceResult<()> {
-    let value = JsFuture::from(handle.create_writable())
+    let opening = handle
+        .unchecked_ref::<WritableFileHandle>()
+        .create_writable()
+        .map_err(|_| {
+            not_available(
+                "This browser cannot save files. Use Safari 26 or later, or a current Chrome, Edge or Firefox.",
+            )
+        })?;
+    let value = JsFuture::from(opening)
         .await
         .map_err(|error| browser_error("Could not open the file for writing", error))?;
     let writable = value.unchecked_into::<FileSystemWritableFileStream>();
+    // `Uint8Array::from` copies into an exact-length buffer. Safari writes the
+    // whole buffer behind a typed array, so never pass a view into WASM memory.
     let bytes = Uint8Array::from(content);
-    let write = writable
-        .write_with_js_u8_array(&bytes)
-        .map_err(|error| browser_error("Could not write the file", error))?;
-    JsFuture::from(write)
-        .await
-        .map_err(|error| browser_error("Could not write the file", error))?;
-    JsFuture::from(writable.unchecked_ref::<WritableStream>().close())
-        .await
-        .map_err(|error| browser_error("Could not finish writing the file", error))?;
+    let written = async {
+        let write = writable
+            .write_with_js_u8_array(&bytes)
+            .map_err(|error| browser_error("Could not write the file", error))?;
+        JsFuture::from(write)
+            .await
+            .map_err(|error| browser_error("Could not write the file", error))?;
+        JsFuture::from(writable.unchecked_ref::<WritableStream>().close())
+            .await
+            .map_err(|error| browser_error("Could not finish writing the file", error))
+    }
+    .await;
+    if let Err(error) = written {
+        // Discard the browser's swap file and leave the original contents intact.
+        let _ = JsFuture::from(writable.unchecked_ref::<WritableStream>().abort()).await;
+        return Err(error);
+    }
     Ok(())
 }
 fn file_version(file: &File) -> WorkspaceResult<FileVersion> {

@@ -10,9 +10,10 @@ Read [Runtime guide](docs/runtimes.md) before runtime-sensitive work and
   The UI runs in a browser, but files, native terminals, Git, LSPs, and Pi RPC
   operate on the server. Start with `just serve-server`.
 * **Browser app:** `apps/browser` (`syntaxis-browser`) composes `runtime-browser`.
-  Workspace files and tools run locally in the browser. Pi uses browser libraries,
-  API keys in memory, and sandboxed workspace tools—not the server's Pi process,
-  credentials, sessions, or model cache. Start with `just serve-browser`.
+  Workspace files and tools run locally in the browser. Pi runs natively in the
+  browser's unkernel Linux guest, with credentials and sessions on the project's
+  guest disk—not the server's Pi process, credentials, sessions, or model cache.
+  Start with `just serve-browser`.
 * **Android shell:** `apps/Android` loads the server UI in a WebView. Local uses
   the Android backend in Termux; Remote uses an HTTPS server. It never uses
   `runtime-browser`. See `apps/Android/README.md` for build and setup instructions.

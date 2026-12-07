@@ -147,17 +147,31 @@ async fn copy_client_text(value: &str) -> Result<(), AppError> {
     let mut eval = document::eval(
         r#"
         const value = await dioxus.recv();
-        try {
-          if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(value);
-          else {
-            const input = document.createElement("textarea");
-            input.value = value;
-            input.style.position = "fixed";
-            input.style.opacity = "0";
-            document.body.appendChild(input);
+        // Safari rejects writeText once the click's user activation has expired.
+        const legacyCopy = () => {
+          const input = document.createElement("textarea");
+          input.value = value;
+          input.readOnly = true;
+          input.style.position = "fixed";
+          input.style.opacity = "0";
+          document.body.appendChild(input);
+          try {
             input.select();
+            input.setSelectionRange(0, value.length);
             if (!document.execCommand("copy")) throw new Error("The browser rejected the copy command.");
+          } finally {
             input.remove();
+          }
+        };
+        try {
+          if (navigator.clipboard?.writeText) {
+            try {
+              await navigator.clipboard.writeText(value);
+            } catch {
+              legacyCopy();
+            }
+          } else {
+            legacyCopy();
           }
           await dioxus.send(null);
         } catch (error) {

@@ -1,6 +1,6 @@
 use std::collections::{BTreeSet, HashMap};
 
-use dioxus::prelude::{ReadableExt, Signal, WritableExt, use_signal};
+use dioxus::prelude::{ReadableExt, ScopeId, Signal, WritableExt, use_signal};
 use dioxus_code_editor::{EditorEdit, EditorSelection};
 use syntaxis_app_contracts::PortHandle;
 use syntaxis_editor::{BufferStatus, EditorBuffer, EditorConfig};
@@ -250,6 +250,18 @@ pub fn use_files_controller() -> FilesController {
 }
 
 impl FilesController {
+    /// Creates controller state owned by `owner` rather than the calling component.
+    ///
+    /// Hosts use this to keep unsaved buffers alive after the workspace route unmounts.
+    pub fn new_in_scope(owner: ScopeId) -> Self {
+        Self {
+            workspace_id: Signal::new_in_scope(None, owner),
+            documents: Signal::new_in_scope(Vec::new(), owner),
+            active_path: Signal::new_in_scope(None, owner),
+            editor_selection: Signal::new_in_scope(EditorSelection::default(), owner),
+        }
+    }
+
     pub fn active_path(self) -> Option<String> {
         (self.active_path)()
     }

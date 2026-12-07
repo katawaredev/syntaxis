@@ -16,7 +16,13 @@ const connections = new Map();
 let identity = { name: "", email: "" };
 const clones = new Map();
 const PROJECTS = ".syntaxis-repositories";
-const indexStats = new Map();
+let indexStats = new Map();
+// Browser storage has no executable bit and no symbolic links. Worktree modes
+// for executables (100755) and links (120000) come from the index and change
+// as Git writes the worktree. A link is a regular file that contains its
+// target, as with Git's core.symlinks=false.
+let modes = new Map();
+let indexLoaded = false;
 let observedWorkspaceRevision;
 let forceWorktreeScan = false;
 
@@ -24,9 +30,21 @@ let forceWorktreeScan = false;
 // Drop object/index caches after guest mutations before the GUI queries it.
 globalThis.addEventListener?.("syntaxis-unkernel-changes", () => {
   cache = {};
-  indexStats.clear();
+  indexLoaded = false;
   forceWorktreeScan = true;
 });
+
+// WebKit writes the whole backing ArrayBuffer of a typed array passed to
+// FileSystemWritableFileStream.write(), ignoring byteOffset and byteLength.
+// Buffer and Uint8Array arguments can be views into larger allocations, so copy
+// those; a view that already spans its whole, unshared buffer is written as is.
+export function exactBytes(bytes) {
+  if (bytes instanceof ArrayBuffer) return bytes;
+  const { buffer, byteOffset, byteLength } = bytes;
+  if (buffer instanceof ArrayBuffer && byteOffset === 0 && byteLength === buffer.byteLength)
+    return bytes;
+  return new Uint8Array(buffer, byteOffset, byteLength).slice();
+}
 
 function fsError(code, path, message) {
   const error = new Error(`${message}: ${path}`);
@@ -103,12 +121,17 @@ function pathInode(path) {
   return hash >>> 0;
 }
 
+function key(path) {
+  return parts(path).join("/");
+}
+
 function stats(kind, file, path) {
   const modified = file?.lastModified ?? 0;
-  const indexed = forceWorktreeScan ? undefined : indexStats.get(path.replace(/^\//, ""));
+  const indexed = forceWorktreeScan ? undefined : indexStats.get(key(path));
+  const mode = kind === "directory" ? 0o040000 : (modes.get(key(path)) ?? 0o100644);
   return {
     size: file?.size ?? 0,
-    mode: kind === "directory" ? 0o040000 : 0o100644,
+    mode,
     mtimeMs: modified,
     ctimeMs: modified,
     uid: indexed?.uid ?? 0,
@@ -119,10 +142,16 @@ function stats(kind, file, path) {
     ctimeNanoseconds: indexed?.ctimeNanoseconds,
     mtime: new Date(modified),
     ctime: new Date(modified),
-    isFile: () => kind === "file",
+    isFile: () => kind === "file" && mode !== 0o120000,
     isDirectory: () => kind === "directory",
-    isSymbolicLink: () => false,
+    isSymbolicLink: () => mode === 0o120000,
   };
+}
+
+function forgetModes(path, recursive = false) {
+  const prefix = `${key(path)}/`;
+  modes.delete(key(path));
+  if (recursive) for (const name of modes.keys()) if (name.startsWith(prefix)) modes.delete(name);
 }
 
 async function removeTree(directory) {
@@ -150,11 +179,23 @@ const fs = {
       } catch {
         throw fsError("ENOENT", path, "Parent directory is unavailable");
       }
+      // Strings are always written as UTF-8; byte content is stored unchanged.
+      const bytes = exactBytes(typeof value === "string" ? encoder.encode(value) : value);
       const writable = await handle.createWritable();
-      const encoding = typeof options === "string" ? options : options?.encoding;
-      const bytes = typeof value === "string" ? encoder.encode(value) : value;
-      await writable.write(encoding && typeof value !== "string" ? decoder.decode(value) : bytes);
-      await writable.close();
+      try {
+        await writable.write(bytes);
+        await writable.close();
+      } catch (error) {
+        await writable.abort().catch(() => {});
+        throw error;
+      }
+      // Git passes a mode when it creates a file during checkout. Without one,
+      // a rewritten file keeps its mode, as on a POSIX filesystem.
+      const mode = typeof options === "object" ? options?.mode : undefined;
+      if (mode !== undefined) {
+        if (mode & 0o111) modes.set(key(path), 0o100755);
+        else modes.delete(key(path));
+      }
     },
     async mkdir(path) {
       const { directory, name } = await parentAt(path);
@@ -184,6 +225,7 @@ const fs = {
       }
       try {
         await directory.removeEntry(name);
+        forgetModes(path, true);
       } catch (error) {
         if (!options.force) throw fsError("ENOENT", path, error?.message ?? "Entry is unavailable");
       }
@@ -194,6 +236,7 @@ const fs = {
         const handle = await directory.getFileHandle(name);
         if (handle.kind !== "file") throw fsError("EISDIR", path, "Cannot unlink a directory");
         await directory.removeEntry(name);
+        forgetModes(path);
       } catch (error) {
         if (typeof error?.code === "string") throw error;
         throw fsError("ENOENT", path, "File is unavailable");
@@ -213,10 +256,12 @@ const fs = {
       return names;
     },
     async readlink(path) {
-      throw fsError("ENOSYS", path, "Symbolic links are unavailable in browser storage");
+      if (modes.get(key(path)) !== 0o120000) throw fsError("EINVAL", path, "Not a symbolic link");
+      return this.readFile(path);
     },
-    async symlink(_target, path) {
-      throw fsError("ENOSYS", path, "Symbolic links are unavailable in browser storage");
+    async symlink(target, path) {
+      await this.writeFile(path, target);
+      modes.set(key(path), 0o120000);
     },
   },
 };
@@ -249,8 +294,12 @@ async function isRepository() {
   }
 }
 
-async function primeIndexStats() {
-  if (indexStats.size > 0) return;
+// Reads index stats and modes before Git examines the worktree. Call it before
+// any isomorphic-git command that stats worktree files, and outside index locks.
+async function loadIndex() {
+  if (indexLoaded) return;
+  const loadedStats = new Map();
+  const loadedModes = new Map();
   try {
     await git.walk({
       fs,
@@ -259,13 +308,31 @@ async function primeIndexStats() {
       trees: [git.STAGE()],
       map: async (path, [entry]) => {
         const stat = await entry?.stat();
-        if (stat) indexStats.set(path, stat);
-        return null;
+        if (!stat) return;
+        loadedStats.set(path, stat);
+        if (stat.mode === 0o100755 || stat.mode === 0o120000) loadedModes.set(path, stat.mode);
       },
     });
   } catch {
     // New repositories have no index yet.
   }
+  indexStats = loadedStats;
+  modes = loadedModes;
+  indexLoaded = true;
+}
+
+// Index stats change after Git updates the index; modes stay valid until reload.
+function indexChanged() {
+  indexLoaded = false;
+}
+
+// Clears worktree state when an operation starts or moves to another directory.
+function resetWorktreeState() {
+  cache = {};
+  indexStats = new Map();
+  modes = new Map();
+  indexLoaded = false;
+  forceWorktreeScan = true;
 }
 
 async function repository(request = {}) {
@@ -291,7 +358,7 @@ async function repository(request = {}) {
       ahead: 0,
       behind: 0,
     };
-  await primeIndexStats();
+  await loadIndex();
   const [matrix, branch, branches, remotes, authorName, authorEmail] = await Promise.all([
     git.statusMatrix({ fs, dir: DIR, cache }),
     git.currentBranch({ fs, dir: DIR, cache, fullname: false }),
@@ -305,7 +372,7 @@ async function repository(request = {}) {
       (await git.getConfig({ fs, dir: DIR, path: `remote.${remote.remote}.pushurl` })) ?? null;
   }
   forceWorktreeScan = false;
-  indexStats.clear();
+  indexChanged();
   if (branch && !branches.includes(branch)) branches.unshift(branch);
   let commits = [];
   try {
@@ -363,23 +430,20 @@ async function repository(request = {}) {
     branch,
     branches,
     remotes,
-    changes: await Promise.all(
-      matrix
-        .map(mapStatus)
-        .filter((change) => change.staged || change.unstaged)
-        .map(async (change) => {
-          const staged = change.staged ? lineCounts(await diff(change.path, "staged")) : [0, 0];
-          const unstaged = change.unstaged
-            ? lineCounts(await diff(change.path, "worktree"))
-            : [0, 0];
-          return {
-            ...change,
-            staged_additions: staged[0],
-            staged_deletions: staged[1],
-            unstaged_additions: unstaged[0],
-            unstaged_deletions: unstaged[1],
-          };
-        }),
+    changes: await mapLimited(
+      matrix.map(mapStatus).filter((change) => change.staged || change.unstaged),
+      COUNT_CONCURRENCY,
+      async (change) => {
+        const staged = change.staged ? await changeCounts(change.path, "staged") : [0, 0];
+        const unstaged = change.unstaged ? await changeCounts(change.path, "worktree") : [0, 0];
+        return {
+          ...change,
+          staged_additions: staged[0],
+          staged_deletions: staged[1],
+          unstaged_additions: unstaged[0],
+          unstaged_deletions: unstaged[1],
+        };
+      },
     ),
     commits,
     author_name: authorName,
@@ -396,27 +460,42 @@ async function init(defaultBranch = "main") {
 }
 
 async function stage(paths) {
+  await loadIndex();
   for (const path of paths) {
     const row = (await git.statusMatrix({ fs, dir: DIR, cache, filepaths: [path] }))[0];
+    // git.add records the mode the worktree reports, which is the indexed mode.
     if (row?.[2] === 0) await git.remove({ fs, dir: DIR, cache, filepath: path });
     else await git.add({ fs, dir: DIR, cache, filepath: path });
   }
-  indexStats.clear();
+  indexChanged();
   return repository();
 }
 
 async function unstage(paths) {
+  await loadIndex();
   for (const path of paths) {
     const row = (await git.statusMatrix({ fs, dir: DIR, cache, filepaths: [path] }))[0];
     if (!row) continue;
-    if (row[1] === 0) await git.remove({ fs, dir: DIR, cache, filepath: path });
-    else await git.resetIndex({ fs, dir: DIR, cache, filepath: path });
+    const head = row[1] === 0 ? undefined : await blobAt(git.TREE({ ref: "HEAD" }), path);
+    // Restore HEAD's blob and mode; git.resetIndex would record a regular file.
+    if (head)
+      await git.updateIndex({
+        fs,
+        dir: DIR,
+        cache,
+        filepath: path,
+        oid: head.oid,
+        mode: head.mode,
+        add: true,
+      });
+    else await git.remove({ fs, dir: DIR, cache, filepath: path });
   }
-  indexStats.clear();
+  indexChanged();
   return repository();
 }
 
 async function discard(paths) {
+  await loadIndex();
   for (const path of paths) {
     const row = (await git.statusMatrix({ fs, dir: DIR, cache, filepaths: [path] }))[0];
     if (!row) continue;
@@ -427,10 +506,13 @@ async function discard(paths) {
         // The untracked file may already have been removed.
       }
     } else {
+      const segments = parts(path);
+      segments.pop();
+      await directoryAt(`/${segments.join("/")}`, true);
       await fs.promises.writeFile(`/${path}`, await stageContent(path));
     }
   }
-  indexStats.clear();
+  indexChanged();
   return repository();
 }
 
@@ -450,7 +532,7 @@ async function commit({ message, amend = false }) {
     author: amend ? undefined : { name, email },
     committer: { name, email },
   });
-  indexStats.clear();
+  indexChanged();
   return { oid, repository: await repository() };
 }
 
@@ -463,22 +545,28 @@ async function headContent(path) {
   }
 }
 
-async function stageContent(path) {
-  let oid;
+async function blobAt(tree, path) {
+  let found;
   await git.walk({
     fs,
     dir: DIR,
     cache,
-    trees: [git.STAGE()],
+    trees: [tree],
     map: async (filepath, [entry]) => {
-      if (filepath === path && (await entry?.type()) === "blob") oid = await entry.oid();
+      if (filepath === path && (await entry?.type()) === "blob")
+        found = { oid: await entry.oid(), mode: await entry.mode() };
       // Returning null prunes a directory, including the repository root.
-      // Visit the target's ancestors so nested index entries can be read.
+      // Visit the target's ancestors so nested entries can be read.
       return filepath === "." || path.startsWith(`${filepath}/`) ? undefined : null;
     },
   });
-  if (!oid) return new Uint8Array();
-  return new Uint8Array((await git.readBlob({ fs, dir: DIR, cache, oid })).blob);
+  return found;
+}
+
+async function stageContent(path) {
+  const entry = await blobAt(git.STAGE(), path);
+  if (!entry) return new Uint8Array();
+  return new Uint8Array((await git.readBlob({ fs, dir: DIR, cache, oid: entry.oid })).blob);
 }
 
 async function worktreeContent(path) {
@@ -489,34 +577,75 @@ async function worktreeContent(path) {
   }
 }
 
+// Line counts read up to three versions of each changed file. Bound the work so
+// a refresh stays responsive with large files or many changes.
+const COUNT_CONCURRENCY = 8;
+const MAX_COUNTED_CHARACTERS = 2_000_000;
+const MAX_EDIT_DISTANCE = 4_000;
+
+async function mapLimited(items, limit, task) {
+  const results = Array.from({ length: items.length });
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await task(items[index]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+}
+
+async function changeCounts(path, area) {
+  const result = await diff(path, area);
+  // Very large text files are left uncounted, like binary files.
+  if (result.before.length + result.after.length > MAX_COUNTED_CHARACTERS) return [0, 0];
+  return lineCounts(result);
+}
+
 // Myers shortest edit distance counts changed lines without counting unchanged
 // lines between separate edits. Keep only the frontier, not the edit history.
 function lineCounts({ before, after, binary }) {
   if (binary || before === after) return [0, 0];
-  const left = before.match(/[^\n]*\n|[^\n]+$/g) ?? [];
-  const right = after.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  let left = before.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  let right = after.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  // Unchanged leading and trailing lines do not affect the counts.
+  let start = 0;
+  while (start < left.length && start < right.length && left[start] === right[start]) start++;
+  let leftEnd = left.length;
+  let rightEnd = right.length;
+  while (leftEnd > start && rightEnd > start && left[leftEnd - 1] === right[rightEnd - 1]) {
+    leftEnd--;
+    rightEnd--;
+  }
+  left = left.slice(start, leftEnd);
+  right = right.slice(start, rightEnd);
   if (!left.length || !right.length) return [right.length, left.length];
-  const frontier = new Map([[1, 0]]);
-  for (let distance = 0; distance <= left.length + right.length; distance++) {
+  const limit = Math.min(left.length + right.length, MAX_EDIT_DISTANCE);
+  // frontier[limit + k] is the furthest x reached on diagonal k = x - y.
+  const frontier = new Int32Array(2 * limit + 3);
+  for (let distance = 0; distance <= limit; distance++) {
     for (let diagonal = -distance; diagonal <= distance; diagonal += 2) {
+      const index = limit + 1 + diagonal;
       let x =
         diagonal === -distance ||
-        (diagonal !== distance &&
-          (frontier.get(diagonal - 1) ?? -1) < (frontier.get(diagonal + 1) ?? -1))
-          ? (frontier.get(diagonal + 1) ?? 0)
-          : (frontier.get(diagonal - 1) ?? 0) + 1;
+        (diagonal !== distance && frontier[index - 1] < frontier[index + 1])
+          ? frontier[index + 1]
+          : frontier[index - 1] + 1;
       let y = x - diagonal;
       while (x < left.length && y < right.length && left[x] === right[y]) {
         x++;
         y++;
       }
-      frontier.set(diagonal, x);
+      frontier[index] = x;
       if (x >= left.length && y >= right.length) {
         const additions = (distance + right.length - left.length) / 2;
         return [additions, distance - additions];
       }
     }
   }
+  // Mostly rewritten files: count every line that differs at either end.
+  return [right.length, left.length];
 }
 
 async function diff(path, area) {
@@ -532,8 +661,9 @@ async function diff(path, area) {
 }
 
 async function checkout(ref) {
+  await loadIndex();
   await git.checkout({ fs, dir: DIR, cache, ref });
-  indexStats.clear();
+  indexChanged();
   return repository();
 }
 
@@ -542,14 +672,24 @@ async function createBranch({ ref, startPoint, checkout: switchToBranch }) {
     ? await git.resolveRef({ fs, dir: DIR, cache, ref: startPoint })
     : undefined;
   await git.branch({ fs, dir: DIR, cache, ref, object });
-  if (switchToBranch) await git.checkout({ fs, dir: DIR, cache, ref });
-  indexStats.clear();
+  if (switchToBranch) {
+    await loadIndex();
+    await git.checkout({ fs, dir: DIR, cache, ref });
+  }
+  indexChanged();
   return repository();
 }
 
 async function renameBranch({ oldref, ref }) {
   await git.renameBranch({ fs, dir: DIR, cache, oldref, ref, checkout: true });
-  indexStats.clear();
+  // Like native Git, keep the branch's upstream under its new name.
+  for (const setting of ["remote", "merge"]) {
+    const value = await git.getConfig({ fs, dir: DIR, path: `branch.${oldref}.${setting}` });
+    if (value === undefined) continue;
+    await git.setConfig({ fs, dir: DIR, path: `branch.${ref}.${setting}`, value });
+    await git.setConfig({ fs, dir: DIR, path: `branch.${oldref}.${setting}`, value: undefined });
+  }
+  indexChanged();
   return repository();
 }
 
@@ -569,7 +709,7 @@ async function deleteBranch({ ref, force }) {
     }
   }
   await git.deleteBranch({ fs, dir: DIR, cache, ref });
-  indexStats.clear();
+  indexChanged();
   return repository();
 }
 
@@ -600,8 +740,45 @@ function configure(settings) {
   return true;
 }
 
+// Git operations share one queue, so a stalled connection would block every
+// later operation. Uploads are sent whole before the server can respond.
+export const networkTimeouts = { response: 90_000, upload: 10 * 60_000 };
+const STALLED = "The Git server stopped responding. Check the connection and try again.";
+
+// isomorphic-git reads a failed response stream as a complete one. Remember
+// the failure so the operation reports it instead of a partial result.
+let transportError;
+
+function checkTransport() {
+  if (transportError) throw transportError;
+}
+
+// Aborts the request when no response bytes arrive for networkTimeouts.response.
+async function* watchedBody(body, wait, stalled, stop) {
+  const iterator = body[Symbol.asyncIterator]?.() ?? body;
+  try {
+    while (true) {
+      wait(networkTimeouts.response);
+      let next;
+      try {
+        next = await iterator.next();
+      } catch (error) {
+        transportError ??= stalled.aborted ? new Error(STALLED) : error;
+        throw transportError;
+      }
+      stop();
+      if (next.done) return;
+      yield next.value;
+    }
+  } finally {
+    stop();
+  }
+}
+
 function network(url) {
   const target = httpsUrl(url);
+  // Smart HTTP paths are appended to the repository URL.
+  target.pathname = target.pathname.replace(/\/+$/, "");
   const settings = connections.get(target.origin) ?? {};
   const signal = cancellation;
   const useGitHubRelay =
@@ -615,6 +792,14 @@ function network(url) {
     http: {
       async request(request) {
         signal?.throwIfAborted();
+        const stalled = new AbortController();
+        const requestSignal = signal ? AbortSignal.any([signal, stalled.signal]) : stalled.signal;
+        let timer;
+        const stop = () => clearTimeout(timer);
+        const wait = (milliseconds) => {
+          stop();
+          timer = setTimeout(() => stalled.abort(), milliseconds);
+        };
         let requestUrl = request.url;
         if (useGitHubRelay) {
           const upstream = new URL(requestUrl);
@@ -626,30 +811,35 @@ function network(url) {
         }
         // Never follow redirects with credentials or browser cookies.
         let response;
+        wait(request.body ? networkTimeouts.upload : networkTimeouts.response);
         try {
           response = await http.request({
             ...request,
             url: requestUrl,
-            signal,
+            signal: requestSignal,
             fetchOptions: {
               credentials: "omit",
               redirect: "error",
-              signal,
+              signal: requestSignal,
             },
           });
         } catch {
+          stop();
           signal?.throwIfAborted();
+          if (stalled.signal.aborted) throw new Error(STALLED);
           throw new Error(
             useGitHubRelay
               ? "Could not reach the GitHub relay."
               : "Git connection failed. Check the HTTPS URL and trusted CORS proxy in Git connection settings.",
           );
         }
+        stop();
         if (useGitHubRelay && response.statusCode === 413) {
           throw new Error(
             "This transfer exceeds the GitHub relay's upload limit. Use a trusted proxy with a larger limit or push from native Git.",
           );
         }
+        response.body = watchedBody(response.body, wait, stalled.signal, stop);
         return response;
       },
     },
@@ -696,6 +886,7 @@ async function saveRemote({ previous_name, name, fetch_url, push_url }) {
 
 async function fetchRemote(remote) {
   await git.fetch({ fs, dir: DIR, cache, remote, ...network(await remoteUrl(remote)) });
+  checkTransport();
   return { message: `Fetched ${remote}.` };
 }
 
@@ -710,20 +901,36 @@ async function upstream() {
 
 async function pull() {
   const { ref, remote, remoteRef } = await upstream();
+  await loadIndex();
   const matrix = await git.statusMatrix({ fs, dir: DIR, cache });
-  if (matrix.some((row) => row[1] !== row[2] || row[2] !== row[3])) {
+  // Untracked files may stay; checkout refuses to replace one with an incoming file.
+  const tracked = matrix.filter(([, head, , stage]) => head !== 0 || stage !== 0);
+  if (tracked.some(([, head, worktree, stage]) => head !== worktree || worktree !== stage)) {
     throw new Error("Commit or discard local changes before pulling.");
   }
-  await git.fastForward({
-    fs,
-    dir: DIR,
-    cache,
-    ref,
-    remote,
-    remoteRef,
-    ...network(await remoteUrl(remote)),
-  });
-  indexStats.clear();
+  const branch = `refs/heads/${ref}`;
+  const checkedOut = await git.resolveRef({ fs, dir: DIR, cache, ref: branch });
+  try {
+    await git.fastForward({
+      fs,
+      dir: DIR,
+      cache,
+      ref,
+      remote,
+      remoteRef,
+      ...network(await remoteUrl(remote)),
+    });
+    checkTransport();
+  } catch (error) {
+    // isomorphic-git moves the branch before it checks out the new commit.
+    // When checkout fails, keep the branch on the commit in the worktree.
+    const current = await git.resolveRef({ fs, dir: DIR, ref: branch }).catch(() => checkedOut);
+    if (current !== checkedOut)
+      await git.writeRef({ fs, dir: DIR, ref: branch, value: checkedOut, force: true });
+    throw error;
+  } finally {
+    indexChanged();
+  }
   return { message: "Pulled upstream changes (fast-forward only)." };
 }
 
@@ -743,9 +950,14 @@ async function push({ publish, force_with_lease = false } = {}) {
     ...network(await remoteUrl(target.remote, true)),
     force: false,
   });
-  if (!result.ok || Object.values(result.refs ?? {}).some((ref) => !ref.ok)) {
+  checkTransport();
+  const rejected = Object.entries(result.refs ?? {}).filter(([, status]) => !status.ok);
+  if (!result.ok || rejected.length) {
+    const reasons = rejected
+      .map(([ref, status]) => `${ref.replace(/^refs\/heads\//, "")}: ${status.error || "rejected"}`)
+      .join("; ");
     throw new Error(
-      "The remote rejected the push. Fetch and resolve upstream changes, and check repository permissions.",
+      `The remote rejected the push${reasons ? ` (${reasons})` : ""}. Check branch protection and repository permissions.`,
     );
   }
   if (publish) {
@@ -802,23 +1014,27 @@ async function commitDetail(ref) {
     trees,
     map: async (path, entries) => {
       if (path === ".") return;
-      const [before, after] = hasParent ? entries : [undefined, entries[0]];
-      if ((await before?.type()) === "tree" || (await after?.type()) === "tree") return;
-      if (
-        (await before?.oid()) === (await after?.oid()) &&
-        (await before?.mode()) === (await after?.mode())
-      )
-        return;
+      let [before, after] = hasParent ? entries : [undefined, entries[0]];
+      // Directories are walked into; a file that replaces one is an addition.
+      if ((await before?.type()) === "tree") before = undefined;
+      if ((await after?.type()) === "tree") after = undefined;
+      if (!before && !after) return;
+      const [beforeOid, afterOid] = [await before?.oid(), await after?.oid()];
+      const [beforeMode, afterMode] = [await before?.mode(), await after?.mode()];
+      if (beforeOid === afterOid && beforeMode === afterMode) return;
       let patch = `diff --git a/${path} b/${path}\n`;
-      const left = (await before?.content()) ?? new Uint8Array();
-      const right = (await after?.content()) ?? new Uint8Array();
-      if (
-        left.includes(0) ||
-        right.includes(0) ||
-        (await before?.type()) === "commit" ||
-        (await after?.type()) === "commit"
-      ) {
-        patch += `Binary files or submodule references differ: ${path}\n`;
+      if (before && after && beforeMode !== afterMode)
+        patch += `old mode ${beforeMode.toString(8)}\nnew mode ${afterMode.toString(8)}\n`;
+      // A submodule entry names a commit in another repository; never read it here.
+      const submodule = (await before?.type()) === "commit" || (await after?.type()) === "commit";
+      const left = (!submodule && (await before?.content())) || new Uint8Array();
+      const right = (!submodule && (await after?.content())) || new Uint8Array();
+      if (submodule) {
+        patch += `Submodule ${path} ${beforeOid?.slice(0, 7) ?? "0000000"}..${afterOid?.slice(0, 7) ?? "0000000"}\n`;
+      } else if (beforeOid === afterOid) {
+        // Only the mode changed.
+      } else if (left.includes(0) || right.includes(0)) {
+        patch += `Binary files differ: ${path}\n`;
       } else {
         const lines = (bytes) => decoder.decode(bytes).match(/[^\n]*\n|[^\n]+$/g) ?? [];
         const oldLines = lines(left);
@@ -881,9 +1097,8 @@ function exclusive(operation, root) {
     root ?? globalThis.__SYNTAXIS_BROWSER_WORKSPACE_ROOT__ ?? navigator.storage.getDirectory();
   const run = queue.then(async () => {
     operationRoot = await requestedRoot;
-    cache = {};
-    indexStats.clear();
-    forceWorktreeScan = true;
+    transportError = undefined;
+    resetWorktreeState();
     try {
       return await operation();
     } finally {
@@ -895,19 +1110,33 @@ function exclusive(operation, root) {
   return run;
 }
 
-async function createCloneDirectory(parent, name) {
+async function isCompleteClone(directory) {
+  try {
+    await (await directory.getDirectoryHandle(".git")).getFileHandle("syntaxis-complete");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Private clones are marked complete when they finish. A private folder without
+// the marker was left by an interrupted clone and is hidden from Home; replace it.
+async function createCloneDirectory(parent, name, replaceIncomplete = false) {
   const destinationExists = () =>
     new Error("The destination already exists. Choose a different folder name.");
+  let existing;
   try {
-    await parent.getDirectoryHandle(name);
+    existing = await parent.getDirectoryHandle(name);
   } catch (error) {
     if (error.name === "TypeMismatchError") throw destinationExists();
     if (error.name !== "NotFoundError") throw error;
-    const directory = await parent.getDirectoryHandle(name, { create: true });
-    for await (const _name of directory.keys()) throw destinationExists();
-    return directory;
   }
-  throw destinationExists();
+  if (existing && !(replaceIncomplete && !(await isCompleteClone(existing))))
+    throw destinationExists();
+  if (existing) await parent.removeEntry(name, { recursive: true });
+  const directory = await parent.getDirectoryHandle(name, { create: true });
+  for await (const _name of directory.keys()) throw destinationExists();
+  return directory;
 }
 
 function startClone(request, localParent, registerLocalClone) {
@@ -922,22 +1151,9 @@ function startClone(request, localParent, registerLocalClone) {
   const controller = new AbortController();
   const state = { controller, phase: "preparing", percent: null, done: false, error: null, name };
   clones.set(id, state);
-  exclusive(async () => {
-    cancellation = controller.signal;
-    controller.signal.throwIfAborted();
-    const projects =
-      localParent ??
-      (await (
-        await navigator.storage.getDirectory()
-      ).getDirectoryHandle(PROJECTS, {
-        create: true,
-      }));
-    const create = () => createCloneDirectory(projects, name);
-    // The same lock guards local projects created from the New project dialog.
-    const directory = localParent
-      ? await navigator.locks.request("syntaxis:new-project", { signal: controller.signal }, create)
-      : await create();
+  const cloneInto = async (projects, directory) => {
     operationRoot = directory;
+    resetWorktreeState();
     try {
       await git.clone({
         fs,
@@ -959,6 +1175,7 @@ function startClone(request, localParent, registerLocalClone) {
         },
       });
       controller.signal.throwIfAborted();
+      checkTransport();
       await git.setConfig({ fs, dir: DIR, path: "http.corsProxy", value: undefined });
       controller.signal.throwIfAborted();
       state.phase = "finalizing";
@@ -970,9 +1187,28 @@ function startClone(request, localParent, registerLocalClone) {
       }
     } catch (error) {
       // Only this operation's newly created directory is removed.
-      await projects.removeEntry(name, { recursive: true });
+      await projects.removeEntry(name, { recursive: true }).catch(() => {});
       throw error;
     }
+  };
+  exclusive(async () => {
+    cancellation = controller.signal;
+    const { signal } = controller;
+    signal.throwIfAborted();
+    if (localParent) {
+      // The same lock guards local projects created from the New project dialog.
+      const create = () => createCloneDirectory(localParent, name);
+      return cloneInto(
+        localParent,
+        await navigator.locks.request("syntaxis:new-project", { signal }, create),
+      );
+    }
+    const root = await navigator.storage.getDirectory();
+    const projects = await root.getDirectoryHandle(PROJECTS, { create: true });
+    // Hold the name for the whole clone so no other tab replaces it as interrupted.
+    return navigator.locks.request(`syntaxis:private-clone:${name}`, { signal }, async () =>
+      cloneInto(projects, await createCloneDirectory(projects, name, true)),
+    );
   }).then(
     () => {
       state.done = true;
@@ -985,8 +1221,34 @@ function startClone(request, localParent, registerLocalClone) {
   return id;
 }
 
+const storageErrors = {
+  QuotaExceededError: "Browser storage is full. Free space or remove unused projects.",
+  NotAllowedError: "The browser denied access to the project folder. Reopen it and allow access.",
+  NoModificationAllowedError: "The file is locked by another tab or app. Close it and try again.",
+  InvalidStateError: "A project file changed during the operation. Try again.",
+};
+
+function errorMessage(error) {
+  if (error?.code === "MultipleGitError" && error.errors?.length) {
+    const more = error.errors.length - 1;
+    return `${errorMessage(error.errors[0])}${more ? ` (${more} more error${more === 1 ? "" : "s"})` : ""}`;
+  }
+  switch (error?.code) {
+    case "CheckoutConflictError":
+      return `These files would be overwritten: ${error.data.filepaths.join(", ")}. Commit, discard, or move them, then try again.`;
+    case "FastForwardError":
+      return "The branch and its upstream have diverged. Browser Git only fast-forwards; merge or rebase in the terminal.";
+    case "PushRejectedError":
+      return error.data?.reason === "tag-exists"
+        ? "The remote already has this tag."
+        : "The remote has commits that this branch does not. Pull, then push again.";
+  }
+  if (error instanceof DOMException && storageErrors[error.name]) return storageErrors[error.name];
+  return error?.message ?? "Browser Git operation failed.";
+}
+
 function safeError(error) {
-  let message = error?.message ?? "Browser Git operation failed.";
+  let message = errorMessage(error);
   for (const connection of connections.values()) {
     if (connection.token) {
       message = message.replaceAll(connection.token, "[redacted]");
@@ -1020,6 +1282,7 @@ const operations = {
   },
   check: async (url) => {
     await git.getRemoteInfo({ ...network(url) });
+    checkTransport();
     return true;
   },
   fetchRemote,

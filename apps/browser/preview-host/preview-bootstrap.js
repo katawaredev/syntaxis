@@ -1,9 +1,13 @@
 // This document runs on the dedicated preview origin before any guest code.
-const id = location.hash.slice(1);
+const leaseId = /^[0-9a-f-]{36}$/;
 const status = document.querySelector("#status");
 const parentWindow = window.parent;
+// After the preview worker restarts, it sends the frame here with the page to
+// reopen, and the app supplies the frame's lease ID again.
+const next = new URLSearchParams(location.search).get("next");
+let id = location.hash.slice(1) || null;
 try {
-  if (parentWindow === window || !/^[0-9a-f-]{36}$/.test(id)) {
+  if (parentWindow === window || (id === null ? next === null : !leaseId.test(id))) {
     throw new Error("Open this Preview from Syntaxis.");
   }
 
@@ -32,7 +36,7 @@ try {
           event.source === parentWindow &&
           event.origin !== location.origin &&
           event.data?.type === "syntaxis-preview-connect" &&
-          event.data.id === id &&
+          (id === null ? leaseId.test(event.data.id) : event.data.id === id) &&
           event.ports.length === 1
         ) {
           resolve(event);
@@ -44,6 +48,7 @@ try {
   // The app verifies the exact origin, frame, and lease ID before sending the port.
   parentWindow.postMessage({ type: "syntaxis-preview-ready", id }, "*");
   const event = await handshake;
+  id = event.data.id;
   const ack = new MessageChannel();
   const accepted = new Promise((resolve, reject) => {
     const timeout = setTimeout(
@@ -58,7 +63,9 @@ try {
   });
   worker.postMessage({ type: "connect", id, appOrigin: event.origin }, [event.ports[0], ack.port2]);
   await accepted;
-  location.replace(`/?__syntaxis_preview=${id}`);
+  const target = new URLSearchParams({ __syntaxis_preview: id });
+  if (next !== null) target.set("__syntaxis_next", next);
+  location.replace(`/?${target}`);
 } catch (error) {
   status.textContent = error.message ?? String(error);
 }

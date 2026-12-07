@@ -4,6 +4,39 @@ set -eu
 repository_root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 cd "$repository_root"
 
+# Preview frames load from this origin. Fail before the long build when the
+# app's CSP in vercel.json would block them.
+if [ -n "${SYNTAXIS_BROWSER_PREVIEW_ORIGIN:-}" ]; then
+  node --input-type=module - "$repository_root" <<'JS'
+import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+
+const root = process.argv[2];
+const { policiesAllowFrame } = await import(
+  pathToFileURL(`${root}/crates/runtime-browser/bridge-src/terminal/frame-policy.js`).href
+);
+const value = process.env.SYNTAXIS_BROWSER_PREVIEW_ORIGIN;
+const origin = new URL(value);
+if (value !== origin.origin || origin.protocol !== 'https:') {
+  console.error(
+    `SYNTAXIS_BROWSER_PREVIEW_ORIGIN must be an https:// origin without a path or trailing slash, such as ${origin.origin}.`,
+  );
+  process.exit(1);
+}
+const config = JSON.parse(readFileSync(`${root}/apps/browser/vercel.json`, 'utf8'));
+const policies = config.headers
+  .flatMap((rule) => rule.headers)
+  .filter((header) => header.key.toLowerCase() === 'content-security-policy')
+  .map((header) => header.value);
+if (!policiesAllowFrame(policies, origin, new URL('https://app.invalid/'))) {
+  console.error(
+    `apps/browser/vercel.json: add ${origin.origin} to frame-src in Content-Security-Policy so Preview can load SYNTAXIS_BROWSER_PREVIEW_ORIGIN.`,
+  );
+  process.exit(1);
+}
+JS
+fi
+
 # Vercel does not provision the repository's Rust/Dioxus toolchain.
 tools_dir="$repository_root/target/vercel-tools"
 mkdir -p "$tools_dir/bin"

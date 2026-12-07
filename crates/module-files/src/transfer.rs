@@ -32,6 +32,17 @@ pub trait WorkspaceTransferPort: Send + Sync {
         &self,
         workspace: &WorkspaceRecord,
     ) -> Result<WorkspaceArchive, AppError>;
+
+    /// Exports the workspace as a ZIP and hands it to the browser's download flow.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the workspace cannot be read, exceeds the archive limits,
+    /// or the download cannot start.
+    async fn download_archive(
+        &self,
+        workspace: &WorkspaceRecord,
+    ) -> Result<TransferSummary, AppError>;
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

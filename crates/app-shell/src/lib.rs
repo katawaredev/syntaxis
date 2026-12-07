@@ -7,6 +7,7 @@ mod home_management;
 mod notifications;
 mod project_templates;
 mod query;
+mod retained;
 mod route;
 mod services;
 mod shell;

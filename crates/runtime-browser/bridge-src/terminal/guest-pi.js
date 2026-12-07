@@ -144,7 +144,8 @@ function snapshot(state, entries, stats, commands) {
     commands: [
       ...commands.map(({ name, description }) => ({
         name,
-        description,
+        // Extension commands may omit descriptions; the shared model requires one.
+        description: description ?? "",
         argument_hint: null,
         interactive: false,
       })),
@@ -175,12 +176,22 @@ export class GuestPi {
     this.auth = new GuestPiAuth(
       vm,
       () => this.install(),
-      () => this.credentialsRevision++,
+      () => {
+        this.credentialsRevision++;
+        this.persist();
+      },
     );
   }
 
+  // The guest writes its disk back lazily. Flush after sign-in, sign-out and
+  // finished turns so closing the tab soon afterwards keeps the change.
+  persist() {
+    void this.vm.sync?.().catch(() => {});
+  }
+
   install() {
-    this.ready ??= guestCommand(this.vm, "sh", ["-c", "syntaxis-install pi"], 180_000).catch(
+    // Installs fail sooner when a download stalls; see toolchains.mjs.
+    this.ready ??= guestCommand(this.vm, "sh", ["-c", "syntaxis-install pi"], 20 * 60_000).catch(
       (error) => {
         this.ready = undefined;
         throw error;
@@ -190,12 +201,15 @@ export class GuestPi {
   }
 
   async files(operation, id = "") {
-    this.nodeReady ??= guestCommand(this.vm, "sh", ["-c", "syntaxis-install node"]).catch(
-      (error) => {
-        this.nodeReady = undefined;
-        throw error;
-      },
-    );
+    this.nodeReady ??= guestCommand(
+      this.vm,
+      "sh",
+      ["-c", "syntaxis-install node"],
+      10 * 60_000,
+    ).catch((error) => {
+      this.nodeReady = undefined;
+      throw error;
+    });
     await this.nodeReady;
     const raw = await guestCommand(this.vm, "node", [
       "--input-type=module",
@@ -319,6 +333,7 @@ export class GuestPi {
     } finally {
       session.finishing = false;
       this.end(session);
+      this.persist();
     }
   }
 
@@ -475,6 +490,13 @@ export class GuestPi {
         return (
           await (await this.select(workspace, id)).rpc.call("get_available_models")
         ).models.map(model);
+      case "cancel": {
+        // Stopping must not wait behind another chat's start-up in select(),
+        // and an idle chat needs no Pi process just to be cancelled.
+        const session = this.sessions.get(id);
+        if (session?.busy) await session.rpc.call("abort");
+        return null;
+      }
       case "delete": {
         const session = this.sessions.get(id);
         if (session?.busy) throw new Error("Stop Pi before deleting this conversation.");
@@ -512,9 +534,6 @@ export class GuestPi {
       case "rename":
         await session.rpc.call("set_session_name", { name: value });
         session.snapshot.title = value;
-        break;
-      case "cancel":
-        if (session.busy) await session.rpc.call("abort");
         break;
       case "deliver": {
         await session.rpc.call(

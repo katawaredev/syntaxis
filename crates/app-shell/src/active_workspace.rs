@@ -22,6 +22,25 @@ pub fn use_active_workspace() -> ActiveWorkspace {
 }
 
 impl ActiveWorkspace {
+    /// Creates active-workspace state owned by `owner` rather than the calling component.
+    pub(crate) fn new_in_scope(owner: ScopeId) -> Self {
+        Self {
+            base: Signal::new_in_scope(None, owner),
+            current: Signal::new_in_scope(None, owner),
+            worktrees: Signal::new_in_scope(Vec::new(), owner),
+            refresh: Signal::new_in_scope(0, owner),
+            pending_agent_session: Signal::new_in_scope(None, owner),
+        }
+    }
+
+    /// Forgets the workspace so the next visit starts from its base checkout.
+    pub(crate) fn clear(mut self) {
+        self.base.set(None);
+        self.current.set(None);
+        self.worktrees.set(Vec::new());
+        self.pending_agent_session.set(None);
+    }
+
     pub fn base(self) -> Option<WorkspaceRecord> {
         (self.base)()
     }

@@ -7,8 +7,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use dioxus::prelude::document;
-use serde::{Deserialize, Serialize};
+use js_sys::{Array, Object, Reflect, Uint8Array};
 use syntaxis_app_contracts::{
     AppError, AppErrorCode, ChangeOrigin, ErrorSource, RetryAdvice, WorkspaceEventBus,
 };
@@ -26,8 +25,20 @@ use syntaxis_workspace_browser::{
     set_private_workspace,
 };
 
+use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
+
 use crate::bridge::{BrowserBridge, ensure_bridge};
 use crate::workspaces::registered_workspace;
+
+// Typed bindings keep archive bytes as Uint8Array values. Sending Vec<u8>
+// through document::eval would serialize every byte as a JSON number.
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(catch, js_namespace = SyntaxisBrowserArchive, js_name = exportZip)]
+    fn export_zip(entries: &Array) -> Result<Uint8Array, JsValue>;
+    #[wasm_bindgen(catch, js_namespace = SyntaxisBrowserArchive, js_name = importZip)]
+    fn import_zip(bytes: &Uint8Array) -> Result<Array, JsValue>;
+}
 
 const MAX_ARCHIVE_FILES: usize = 10_000;
 const MAX_ARCHIVE_FILE_BYTES: u64 = 8 * 1024 * 1024;
@@ -65,21 +76,53 @@ impl BrowserWorkspaceTransfer {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug)]
 struct ArchiveEntry {
     path: String,
-    #[serde(default)]
     directory: bool,
     content: Vec<u8>,
 }
 
-#[derive(Deserialize)]
-struct ArchiveBridgeResponse<T> {
-    ok: bool,
-    value: Option<T>,
-    error: Option<String>,
-    #[serde(default)]
-    unavailable: bool,
+impl ArchiveEntry {
+    fn to_js(&self) -> Result<JsValue, JsValue> {
+        let object = Object::new();
+        Reflect::set(&object, &"path".into(), &JsValue::from_str(&self.path))?;
+        Reflect::set(
+            &object,
+            &"directory".into(),
+            &JsValue::from_bool(self.directory),
+        )?;
+        Reflect::set(
+            &object,
+            &"content".into(),
+            &Uint8Array::from(self.content.as_slice()),
+        )?;
+        Ok(object.into())
+    }
+
+    fn from_js(value: &JsValue) -> Option<Self> {
+        let field = |name: &str| Reflect::get(value, &JsValue::from_str(name)).ok();
+        Some(Self {
+            path: field("path")?.as_string()?,
+            directory: field("directory")?.as_bool().unwrap_or(false),
+            content: field("content")?
+                .dyn_into::<Uint8Array>()
+                .ok()
+                .map_or_else(Vec::new, |content| content.to_vec()),
+        })
+    }
+}
+
+fn archive_bridge_error(code: AppErrorCode, error: &JsValue) -> AppError {
+    let message = error.dyn_ref::<js_sys::Error>().map_or_else(
+        || {
+            error
+                .as_string()
+                .unwrap_or_else(|| "The ZIP archive operation failed.".to_owned())
+        },
+        |error| error.message().into(),
+    );
+    transfer_error(code, message)
 }
 
 #[async_trait(?Send)]
@@ -123,6 +166,33 @@ impl WorkspaceTransferPort for BrowserWorkspaceTransfer {
         &self,
         workspace: &WorkspaceRecord,
     ) -> Result<WorkspaceArchive, AppError> {
+        let (bytes, _) = self.build_zip(workspace).await?;
+        Ok(WorkspaceArchive {
+            filename: format!("{}.zip", workspace.slug),
+            bytes: bytes.to_vec(),
+        })
+    }
+
+    async fn download_archive(
+        &self,
+        workspace: &WorkspaceRecord,
+    ) -> Result<TransferSummary, AppError> {
+        let (bytes, entries) = self.build_zip(workspace).await?;
+        save_download(&bytes, &format!("{}.zip", workspace.slug))
+            .map_err(|error| archive_bridge_error(AppErrorCode::Internal, &error))?;
+        Ok(TransferSummary {
+            entries,
+            bytes: u64::from(bytes.length()),
+        })
+    }
+}
+
+impl BrowserWorkspaceTransfer {
+    /// Builds the workspace ZIP and counts its files.
+    async fn build_zip(
+        &self,
+        workspace: &WorkspaceRecord,
+    ) -> Result<(Uint8Array, usize), AppError> {
         let generation = self.begin();
         let entries =
             collect_archive_entries(&OpfsWorkspaceFiles, workspace, &self.generation, generation)
@@ -131,43 +201,51 @@ impl WorkspaceTransferPort for BrowserWorkspaceTransfer {
         ensure_bridge(BrowserBridge::Archive)
             .await
             .map_err(|message| transfer_error(AppErrorCode::Offline, message))?;
-        let mut eval = document::eval(
-            r#"
-            const entries = await dioxus.recv();
-            const bridge = globalThis.SyntaxisBrowserArchive;
-            if (!bridge || bridge.version !== 1) {
-              await dioxus.send({
-                ok: false,
-                unavailable: true,
-                error: "The ZIP archive bridge is unavailable or incompatible.",
-              });
-            } else {
-              try {
-                await dioxus.send({ ok: true, value: Array.from(bridge.exportZip(entries)) });
-              } catch (error) {
-                await dioxus.send({ ok: false, error: error?.message ?? String(error) });
-              }
-            }
-        "#,
-        );
-        eval.send(entries)
-            .map_err(|error| transfer_error(AppErrorCode::Internal, error.to_string()))?;
-        let response = eval
-            .recv::<ArchiveBridgeResponse<Vec<u8>>>()
-            .await
-            .map_err(|error| {
-                transfer_error(
-                    AppErrorCode::Internal,
-                    format!("The ZIP archive bridge returned invalid data: {error}"),
-                )
-            })?;
-        let bytes = archive_bridge_result(response, AppErrorCode::Internal)?;
+        let input = Array::new();
+        for entry in &entries {
+            input.push(
+                &entry
+                    .to_js()
+                    .map_err(|error| archive_bridge_error(AppErrorCode::Internal, &error))?,
+            );
+        }
+        let bytes = export_zip(&input)
+            .map_err(|error| archive_bridge_error(AppErrorCode::Internal, &error))?;
         self.check(generation)?;
-        Ok(WorkspaceArchive {
-            filename: format!("{}.zip", workspace.slug),
-            bytes,
-        })
+        let files = entries.iter().filter(|entry| !entry.directory).count();
+        Ok((bytes, files))
     }
+}
+
+/// Saves bytes through the browser's download flow.
+fn save_download(bytes: &Uint8Array, filename: &str) -> Result<(), JsValue> {
+    let options = web_sys::BlobPropertyBag::new();
+    options.set_type("application/zip");
+    let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&Array::of1(bytes), &options)?;
+    let url = web_sys::Url::create_object_url_with_blob(&blob)?;
+    let window = web_sys::window().ok_or_else(|| JsValue::from_str("The page is unavailable."))?;
+    let document = window
+        .document()
+        .ok_or_else(|| JsValue::from_str("The page is unavailable."))?;
+    let link = document
+        .create_element("a")?
+        .dyn_into::<web_sys::HtmlAnchorElement>()?;
+    link.set_href(&url);
+    link.set_download(filename);
+    link.set_hidden(true);
+    // Firefox only follows a download link that is in the document.
+    let body = document
+        .body()
+        .ok_or_else(|| JsValue::from_str("The page is unavailable."))?;
+    body.append_child(&link)?;
+    link.click();
+    link.remove();
+    // Safari reads the blob after the click returns, so revoke it later.
+    let revoke = wasm_bindgen::closure::Closure::once_into_js(move || {
+        let _ = web_sys::Url::revoke_object_url(&url);
+    });
+    window.set_timeout_with_callback_and_timeout_and_arguments_0(revoke.unchecked_ref(), 60_000)?;
+    Ok(())
 }
 
 pub(super) async fn create_archive_project(
@@ -190,37 +268,21 @@ async fn read_archive(bytes: Vec<u8>) -> Result<Vec<ArchiveEntry>, AppError> {
     ensure_bridge(BrowserBridge::Archive)
         .await
         .map_err(|message| transfer_error(AppErrorCode::Offline, message))?;
-    let mut eval = document::eval(
-        r#"
-        const bytes = await dioxus.recv();
-        const bridge = globalThis.SyntaxisBrowserArchive;
-        if (!bridge || bridge.version !== 1) {
-          await dioxus.send({
-            ok: false,
-            unavailable: true,
-            error: "The ZIP archive bridge is unavailable or incompatible.",
-          });
-        } else {
-          try {
-            await dioxus.send({ ok: true, value: bridge.importZip(bytes) });
-          } catch (error) {
-            await dioxus.send({ ok: false, error: error?.message ?? String(error) });
-          }
-        }
-    "#,
-    );
-    eval.send(bytes)
-        .map_err(|error| transfer_error(AppErrorCode::Internal, error.to_string()))?;
-    let response = eval
-        .recv::<ArchiveBridgeResponse<Vec<ArchiveEntry>>>()
-        .await
-        .map_err(|error| {
-            transfer_error(
-                AppErrorCode::Internal,
-                format!("The ZIP archive bridge returned invalid data: {error}"),
-            )
-        })?;
-    archive_bridge_result(response, AppErrorCode::InvalidInput)
+    let input = Uint8Array::from(bytes.as_slice());
+    drop(bytes);
+    let output = import_zip(&input)
+        .map_err(|error| archive_bridge_error(AppErrorCode::InvalidInput, &error))?;
+    output
+        .iter()
+        .map(|value| {
+            ArchiveEntry::from_js(&value).ok_or_else(|| {
+                transfer_error(
+                    AppErrorCode::Internal,
+                    "The ZIP archive bridge returned invalid data.",
+                )
+            })
+        })
+        .collect()
 }
 
 async fn collect_archive_entries(
@@ -240,7 +302,7 @@ async fn collect_archive_entries(
             .map_err(AppError::from)?;
         for entry in listed {
             check_generation(cancellation, generation)?;
-            if reserved_path(entry.path.as_str()) {
+            if reserved_path(entry.path.as_str()) || dependency_directory(&entry) {
                 continue;
             }
             if entries.len() >= MAX_ARCHIVE_FILES {
@@ -471,6 +533,11 @@ fn reserved_path(path: &str) -> bool {
     path == ".git" || path.starts_with(".git/")
 }
 
+/// Installed packages are rebuilt from the manifest and would exceed the export limits.
+fn dependency_directory(entry: &syntaxis_workspace::FileEntry) -> bool {
+    entry.kind == EntryKind::Directory && entry.name == "node_modules"
+}
+
 fn browser_workspace(slug: String, name: String) -> WorkspaceRecord {
     WorkspaceRecord {
         id: WorkspaceId::new("browser-opfs"),
@@ -495,29 +562,4 @@ fn transfer_error(code: AppErrorCode, message: impl Into<String>) -> AppError {
         _ => RetryAdvice::Never,
     };
     AppError::new(code, message, retry, ErrorSource::Files)
-}
-
-fn archive_bridge_result<T>(
-    response: ArchiveBridgeResponse<T>,
-    operation_error: AppErrorCode,
-) -> Result<T, AppError> {
-    if response.ok {
-        return response.value.ok_or_else(|| {
-            transfer_error(
-                AppErrorCode::Internal,
-                "The ZIP archive bridge returned no result.",
-            )
-        });
-    }
-    let code = if response.unavailable {
-        AppErrorCode::Offline
-    } else {
-        operation_error
-    };
-    Err(transfer_error(
-        code,
-        response
-            .error
-            .unwrap_or_else(|| "The ZIP archive operation failed.".to_owned()),
-    ))
 }

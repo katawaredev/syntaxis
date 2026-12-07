@@ -26,6 +26,7 @@ const cacheKey = createHash("sha256")
     readFileSync(resolve(root, "crates/runtime-browser/bridge-src/terminal/guest-preview.js")),
   )
   .update(readFileSync(resolve(root, "crates/runtime-browser/bridge-src/terminal/workspace-fs.js")))
+  .update(readFileSync(resolve(root, "crates/runtime-browser/bridge-src/terminal/frame-policy.js")))
   .update(
     readFileSync(resolve(root, "crates/runtime-browser/bridge-src/terminal/language-transport.js")),
   )

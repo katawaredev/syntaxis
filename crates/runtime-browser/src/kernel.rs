@@ -1,5 +1,5 @@
 //! Browser-local Linux processes and filesystem change delivery.
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use dioxus::{dioxus_core::spawn_forever, prelude::document};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -27,12 +27,50 @@ extern "C" {
 
 thread_local! {
     static WATCHING: Cell<bool> = const { Cell::new(false) };
+    static EVENTS: RefCell<Option<WorkspaceEventBus>> = const { RefCell::new(None) };
+}
+
+/// Publishes guest file changes through `events` once any guest operation runs.
+/// AI and preview processes edit the workspace too, not only terminals.
+pub(super) fn register_events(events: WorkspaceEventBus) {
+    EVENTS.with_borrow_mut(|registered| *registered = Some(events));
+}
+
+/// Loads the Linux bridge and starts delivering its workspace changes.
+pub(super) async fn ensure_kernel() -> Result<(), AppError> {
+    ensure_bridge(BrowserBridge::Kernel).await.map_err(error)?;
+    if let Some(events) = EVENTS.with_borrow(Clone::clone) {
+        watch(events);
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
 struct Response<T> {
     value: Option<T>,
     error: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+}
+
+/// Builds an error from a JavaScript error's name or errno code, so callers can
+/// tell a cancellation, a lost connection, or full storage from a defect.
+pub(super) fn classify(message: String, kind: Option<&str>, source: ErrorSource) -> AppError {
+    let (code, retry) = match kind {
+        Some("AbortError") => (AppErrorCode::Cancelled, RetryAdvice::Never),
+        Some("TimeoutError" | "NetworkError" | "ECONNREFUSED" | "ECONNRESET" | "ETIMEDOUT") => {
+            (AppErrorCode::Offline, RetryAdvice::Backoff)
+        }
+        Some("NotAllowedError" | "SecurityError" | "EACCES" | "EPERM") => {
+            (AppErrorCode::PermissionDenied, RetryAdvice::AfterUserAction)
+        }
+        Some("NotFoundError" | "ENOENT") => (AppErrorCode::NotFound, RetryAdvice::Never),
+        Some("QuotaExceededError" | "ENOSPC") => {
+            (AppErrorCode::TooLarge, RetryAdvice::AfterUserAction)
+        }
+        _ => (AppErrorCode::Internal, RetryAdvice::AfterUserAction),
+    };
+    AppError::new(code, message, retry, source)
 }
 
 pub(super) fn error(problem: impl std::fmt::Display) -> AppError {
@@ -87,20 +125,28 @@ pub(super) async fn request<T: DeserializeOwned>(
     method: &str,
     args: impl Serialize,
 ) -> Result<T, AppError> {
-    ensure_bridge(BrowserBridge::Kernel).await.map_err(error)?;
+    ensure_kernel().await?;
     let mut eval = document::eval(
         r#"
         const [method, args] = await dioxus.recv();
         try {
             const value = await globalThis.SyntaxisBrowserKernel[method](...args);
             await dioxus.send({ value: value ?? null });
-        } catch (error) { await dioxus.send({ error: error?.message ?? String(error) }); }
+        } catch (error) {
+            // DOMException.code is a legacy number; errno codes are strings.
+            const kind = typeof error?.code === "string" ? error.code : error?.name;
+            await dioxus.send({ error: error?.message ?? String(error), kind: kind ?? null });
+        }
     "#,
     );
     eval.send((method, args)).map_err(error)?;
     let response = eval.recv::<Response<T>>().await.map_err(error)?;
     if let Some(problem) = response.error {
-        return Err(error(problem));
+        return Err(classify(
+            problem,
+            response.kind.as_deref(),
+            ErrorSource::Terminal,
+        ));
     }
     // Unit-returning JavaScript methods serialize as null.
     response.value.map_or_else(

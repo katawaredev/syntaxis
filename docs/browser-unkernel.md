@@ -50,23 +50,23 @@ Guest Git remotes use HTTPS; SSH remotes and self-hosted Git domains need a
 custom relay.
 To use a different relay, open **Settings → Wisp relay**, enter its `wss://` URL,
 save, and reload. The browser remembers the choice across workspaces on this
-site. Clearing it restores the workspace setting or the local development or
-hosted default. A bare deployment relay URL uses `/wisp/`.
+site. Clearing it restores the local development or hosted default. A bare
+deployment relay URL uses `/wisp/`. Relay URLs use `wss://` and exclude embedded
+credentials.
 
-The browser falls back to the workspace's `.syntaxis/unkernel.json` until a
-relay preference has been saved locally. Workspace configurations can
-contain both a relay and a memory setting:
+A workspace's `.syntaxis/unkernel.json` can set the guest memory:
 
 ```json
 {
-  "wisp": "wss://your-trusted-relay.example/wisp/",
   "memoryMiB": 512
 }
 ```
 
-Both fields are optional. `memoryMiB` accepts 128–2048; the default is 512 with
-256/128 MiB allocation fallbacks. The configuration is limited to 8 KiB and rejects
-unknown fields. Relay URLs use `wss://` and exclude embedded credentials.
+`memoryMiB` is optional and accepts 128–2048; the default is 512 with 256/128 MiB
+allocation fallbacks. The configuration is limited to 8 KiB and rejects unknown
+fields. A `wisp` field is ignored: a cloned repository could otherwise route
+guest traffic through a relay of its choice, so only **Settings** or the
+deployment chooses the relay.
 Guest networking is off by default on deployments without a demo relay.
 A relay forwards guest traffic and sees destinations
 and unencrypted traffic; HTTPS remains encrypted between the guest and destination.
@@ -114,26 +114,45 @@ events to the editor and Git cache. Dirty buffers and pending saves retain the
 existing conflict checks. `.git`, `node_modules` and generated directories are
 writable. Cancellation retains completed writes; it is not a workspace rollback.
 
+Every guest write passes File System Access an exact copy of its bytes. Safari's
+`FileSystemWritableFileStream.write()` stores the whole buffer behind a typed
+array and ignores the array's offset, so a 9p message view would also write
+its protocol header. Files written from the guest by Safari before this fix
+can begin with binary bytes before the expected content. Restore them from Git,
+remove the leading bytes in the editor, or recreate them from the terminal.
+
 Linux system files and installed packages live on a separate persistent ext4 data
 disk backed by IndexedDB, outside the workspace file tree. An IndexedDB registry identifies each directory with
-`isSameEntry`, avoiding collisions between equally named folders. A browser lock
+`isSameEntry`, avoiding collisions between equally named folders. Browsers that
+cannot store directory handles in IndexedDB, such as some Safari versions, use a
+disk name derived from the stable workspace ID instead. A browser lock
 prevents two tabs from opening the same guest disk. Switching the active directory
 flushes/stops the previous guest when the next operation acquires a kernel.
-Workspace ZIP export does not include installed packages or the guest disk.
+The guest disk is not part of the workspace files; copying or pushing the
+project does not include installed packages or guest-disk state.
 On Home, confirming **Delete files and remove** stops this project's guest if it is
 running in the current tab and clears its persistent disk. A guest in another
 tab must close before deletion can proceed.
 Clearing site data removes guest state. Browser quota/eviction and abrupt shutdown
 still apply; disk persistence does not preserve running processes across reload.
+When the browser cannot save the Linux disk, for example because storage is full,
+new terminals start with a warning. Changes made after that point are lost on reload.
 
 Browser directory handles cannot represent symbolic/hard links, ownership or
 native POSIX permissions. Link creation fails explicitly. Guest permission bits
 on the mount are session-local metadata; they do not change host permissions and
-reset after reload. OPFS file moves use native `move()` where supported; other
-moves use copy/remove and are not atomic. File handles may become unavailable if
+reset after reload. Moves in the guest mount and in the Files explorer use the
+browser's native `move()` where supported; other moves copy and then remove, and
+are not atomic. File handles may become unavailable if
 another actor deletes their underlying entry. Workloads requiring full POSIX
 semantics should use `/home/user` on the guest disk; those files are outside the
 editor. Global packages on the guest disk can use native links.
+
+Git keeps executable and symbolic link modes in its index, not in browser
+storage. The Git toolbar preserves those modes when it checks out, stages, or
+unstages files. Like Git with `core.symlinks=false`, it checks out a link as a
+regular file that contains the target path. To change a mode, run
+`git update-index --chmod=+x <path>` with native Git in the terminal.
 
 When a project has `/workspace/package.json`, Syntaxis mounts a directory from
 that project's Linux disk at `/workspace/node_modules`. Run the initial install

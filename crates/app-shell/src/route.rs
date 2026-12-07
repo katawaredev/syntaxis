@@ -38,7 +38,6 @@ use crate::{
     project_templates::{
         CATEGORIES, ProjectTemplate, TEMPLATES, definition, matches as template_matches,
     },
-    use_active_workspace,
 };
 
 #[component]
@@ -48,6 +47,19 @@ pub fn SyntaxisApp() -> Element {
     use_context_provider(|| notifications);
     let ai_ui = syntaxis_module_ai::use_ai_ui_state();
     use_context_provider(|| ai_ui);
+    let retained = crate::retained::use_retained_workspaces();
+    use_context_provider(|| retained);
+    // Unsaved edits outlive the workspace route, so the unload guard lives here.
+    let beforeunload = services
+        .files()
+        .and_then(|files| files.beforeunload())
+        .cloned();
+    use_effect(move || {
+        let dirty = retained.has_dirty();
+        if let Some(beforeunload) = &beforeunload {
+            beforeunload.set_dirty(dirty);
+        }
+    });
     rsx! { Router::<Route> {} }
 }
 
@@ -1380,11 +1392,15 @@ fn WorkspaceContent(slug: String, section: WorkspaceSection, title: String) -> E
     });
     let mut reconnecting = use_signal(|| false);
     let mut reconnect_error = use_signal(|| None::<String>);
-    let active = use_active_workspace();
+    let retained = use_context::<crate::retained::RetainedWorkspaces>();
+    let state = use_hook(|| retained.state(&slug));
+    let leaving_slug = slug.clone();
+    use_drop(move || retained.leave(&leaving_slug));
+    let active = state.active;
     use_context_provider(|| active);
-    let files_controller = syntaxis_module_files::use_files_controller();
+    let files_controller = state.files_controller;
     use_context_provider(|| files_controller);
-    let files_ui = syntaxis_module_files::use_files_ui_state();
+    let files_ui = state.files_ui;
     use_context_provider(|| files_ui);
     let files_ports = services
         .files()

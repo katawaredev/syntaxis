@@ -25,9 +25,13 @@ In both runtimes, **Files → Show HTML preview** renders the current editor buf
 including unsaved changes. The sandbox blocks scripts and network resources.
 Styles in the document and embedded data images work in this view.
 
-Browser clients of both runtimes warn before a page unload while Files has
-unsaved buffers. Switching workspace modules keeps those buffers in memory and
-does not prompt. The browser controls the warning text and whether it appears.
+Browser clients of both runtimes warn before a page unload while any project has
+unsaved Files buffers. Switching workspace modules, or leaving the project with
+the Back button, browser Back, or a swipe-back gesture, keeps those buffers in
+the tab's memory without a prompt; the project list marks the project
+**Unsaved** until they are saved or discarded. The browser controls the unload
+warning text and whether it appears. iOS Safari shows no unload warning, and a
+tab that the system unloads in the background loses unsaved buffers.
 
 Browser dev-server previews keep their live page and connection when switching
 modules in the same workspace. Leaving the workspace or reloading the browser app
@@ -43,8 +47,8 @@ the Linux guest disk persist separately. Guest language servers connect directly
 to the editor over stdio. The browser runtime matches guest disks by directory
 handle where supported, and uses a stable workspace key when a browser cannot
 clone handles into IndexedDB.
-See [Browser AI](browser-ai.md) for file tools, model discovery, and Markdown
-resources. Browser Codex device sign-in retries transient connection failures
+See [Browser AI](browser-ai.md) for sign-in, credentials, and chat persistence.
+Browser Codex device sign-in retries transient connection failures
 while checking for approval in the guest. The [unkernel guide](browser-unkernel.md)
 covers the Linux guest.
 
@@ -57,7 +61,13 @@ The destination row shows the selected parent before creation. Selecting
 receives a grant for the selected parent. Syntaxis mounts and saves only the
 child handle for the project, and the browser may ask to renew access when the
 project is reopened from **Recent projects**. Clearing site data removes
-private projects and saved handles. Projects created on the device remain in their
+private projects and saved handles. Creating a private project asks the browser
+for persistent storage, but the browser decides whether to grant it. Without it,
+storage pressure or Safari's policy for sites left unused can evict private
+projects. Push to a Git remote, or use **Download ZIP** in the project's menu
+under **Recent projects**, to keep a copy elsewhere. The ZIP holds saved files up
+to 8 MiB each and 32 MiB in total; it skips `.git` and `node_modules`, so it
+does not replace a push for history. Projects created on the device remain in their
 local folders. Private browser-storage projects save catalog metadata and
 reacquire their OPFS directory by project name instead of storing an OPFS handle
 in IndexedDB. This keeps them reopenable in browsers that cannot clone file
@@ -98,8 +108,9 @@ storage and adds it to **Recent projects**.
    UI edits need both runtimes considered, even when only one reported the bug.
 3. Preserve separation: browser keys must not use server auth, and the browser must
    not quietly call a server to provide a missing native feature.
-4. Keep unsupported features explicit. A browser sandbox is not a native terminal;
-   Markdown skills do not enable arbitrary Pi extensions or subscription login.
+4. Keep unsupported features explicit. The browser's Linux guest is not a native
+   host: its workspace mount has no links or persistent POSIX permissions, and
+   guest networking only reaches what the configured Wisp relay allows.
 5. Follow the validation approval rule in root `AGENTS.md`. Do not interpret a task
    rename or documentation update as permission to launch services or run QA.
 
@@ -198,9 +209,9 @@ headers on other hosts. The terminal reports an error when the browser or
 deployment lacks this support.
 
 Guest networking defaults off on builds without a deployment relay. The browser settings cog on Home and in workspaces stores a Wisp relay choice
-in the browser. Existing workspaces can
-also select a relay through `.syntaxis/unkernel.json`. Clearing the browser
-setting restores the workspace or launcher default. Deployments that configure
+in the browser. A workspace's `.syntaxis/unkernel.json` cannot select a relay,
+so a cloned repository cannot redirect guest traffic. Clearing the browser
+setting restores the launcher default. Deployments that configure
 a separately hosted demo relay give visitors guest networking by default.
 The local and demo relays use the same
 [reviewed Pi provider hosts](../services/wisp/provider-hosts.mjs). Review this

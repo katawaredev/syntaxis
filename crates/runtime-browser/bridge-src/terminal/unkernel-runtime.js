@@ -16,6 +16,7 @@ const MAX_OUTPUT = 2 * 1024 * 1024;
 const RELAY_KEY = "syntaxis.browser.terminal.wisp";
 const ROOT_REGISTRY_LOCK = "syntaxis-unkernel:root-registry";
 const DATA_DISK_VERSION = "v1";
+const BOOT_STALL_MS = 180_000;
 // The built-in Wisp relay accepts four concurrent streams per destination.
 const npmEnvironment = { npm_config_maxsockets: "4" };
 let current;
@@ -26,7 +27,9 @@ let workspaceRevision = 0;
 async function closeCurrent() {
   if (!current) return;
   const previous = current;
-  await previous.vm.sync();
+  // The default 3 s can end a flush started during heavy I/O, such as npm install.
+  if (!(await previous.vm.sync({ timeout: 15_000 })))
+    console.warn("Linux disk changes may not have been saved before closing the guest.");
   previous.vm.stop();
   await previous.vm.exited;
   previous.release();
@@ -55,6 +58,12 @@ globalThis.addEventListener?.("syntaxis-workspace-root-changed", () => {
     .catch(() => {});
 });
 
+// Best effort: a page that is going away may not finish an IndexedDB flush.
+globalThis.addEventListener?.("pagehide", () => {
+  current?.fs.flush().catch(() => {});
+  current?.vm.sync().catch(() => {});
+});
+
 const request = (value) =>
   new Promise((resolve, reject) => {
     value.onsuccess = () => resolve(value.result);
@@ -71,8 +80,12 @@ function activeRoot() {
   return globalThis.__SYNTAXIS_BROWSER_WORKSPACE_ROOT__ ?? navigator.storage.getDirectory();
 }
 
-function checkWorkspace(revision) {
-  if (revision !== workspaceRevision) throw new Error("The Linux workspace changed.");
+// Opening a project dispatches a root change even when it reopens the same
+// folder. Work started for a root stays valid while that root is still active.
+async function checkWorkspace(revision, root) {
+  if (revision === workspaceRevision) return;
+  if (root && (await (await activeRoot()).isSameEntry(root))) return;
+  throw new Error("The Linux workspace changed.");
 }
 
 async function registeredDisk(db, root, workspaceId) {
@@ -239,13 +252,18 @@ async function settings(root) {
     Object.keys(value).some((key) => !["wisp", "memoryMiB"].includes(key))
   )
     throw new Error("unkernel.json accepts only wisp and memoryMiB");
-  const wisp = savedRelay || (value.wisp === undefined ? "" : relayUrl(value.wisp));
+  // Guest traffic goes through the relay. A cloned repository must not pick it,
+  // so only Settings or the deployment choose one; the key stays accepted.
+  if (value.wisp !== undefined)
+    console.warn(
+      "Ignoring wisp in .syntaxis/unkernel.json. Set the relay in Settings → Wisp relay.",
+    );
   if (
     value.memoryMiB !== undefined &&
     (!Number.isInteger(value.memoryMiB) || value.memoryMiB < 128 || value.memoryMiB > 2048)
   )
     throw new Error("unkernel memoryMiB must be an integer between 128 and 2048");
-  return { memoryMiB: value.memoryMiB, wisp: wisp || undefined };
+  return { memoryMiB: value.memoryMiB, wisp: savedRelay || undefined };
 }
 
 export function deploymentRelayUrl(value) {
@@ -281,25 +299,31 @@ async function networkSettings() {
   return { relay: config.wisp ?? "", demo: defaultRelay() || null };
 }
 
-async function waitForRelayHealth(health, local) {
+// Polls a relay that may be cold-starting. `stop` ends polling once the guest
+// that asked for it fails to start or exits.
+export async function waitForRelayHealth(health, local, stop) {
   const timeoutMs = local ? 3000 : 90_000;
   const deadline = performance.now() + timeoutMs;
-  while (true) {
+  while (!stop.aborted) {
     const remaining = deadline - performance.now();
     if (remaining <= 0) return false;
     try {
       const response = await fetch(health, {
         mode: "cors",
         cache: "no-store",
-        signal: AbortSignal.timeout(Math.min(local ? 3000 : 10_000, remaining)),
+        signal: AbortSignal.any([
+          stop,
+          AbortSignal.timeout(Math.min(local ? 3000 : 10_000, remaining)),
+        ]),
       });
       if (response.ok) return true;
     } catch {}
-    if (local) return false;
+    if (local || stop.aborted) return false;
     const delay = Math.min(1000, deadline - performance.now());
     if (delay <= 0) return false;
     await new Promise((resolve) => setTimeout(resolve, delay));
   }
+  return false;
 }
 
 async function requireGuestNetwork(config, ensureRelayReady) {
@@ -324,16 +348,17 @@ function saveRelay(value) {
 export async function ensureKernel(workspaceId) {
   // Boot/switch once even when the UI and agent ask for the kernel together.
   const revision = workspaceRevision;
+  const requested = activeRoot();
   const result = starting.then(async () => {
-    checkWorkspace(revision);
     const root = await activeRoot();
+    await checkWorkspace(revision, await requested);
     const existing = current;
     if (existing?.workspaceId === workspaceId && (await root.isSameEntry(existing.root))) {
       await prepareWorkspaceDependencies(existing.prepareDependencies);
-      checkWorkspace(revision);
+      await checkWorkspace(revision, root);
       if (current === existing) return existing;
     }
-    checkWorkspace(revision);
+    await checkWorkspace(revision, root);
     await closeCurrent();
     const configured = await settings(root);
     const fallbackRelay = defaultRelay();
@@ -349,13 +374,14 @@ export async function ensureKernel(workspaceId) {
     let relayReady;
     let relayState;
     let probeRelay;
+    const relayProbe = new AbortController();
     if (config.wisp && config.wisp === fallbackRelay) {
       const health = new URL("/health", config.wisp);
       const local = health.protocol === "ws:";
       health.protocol = local ? "http:" : "https:";
       probeRelay = () => {
         relayState = "checking";
-        relayReady = waitForRelayHealth(health, local).then((ready) => {
+        relayReady = waitForRelayHealth(health, local, relayProbe.signal).then((ready) => {
           relayState = ready ? "ready" : "failed";
           return ready;
         });
@@ -368,7 +394,14 @@ export async function ensureKernel(workspaceId) {
       if (relayState === "failed") probeRelay();
       return relayReady;
     };
-    const { name, release } = await openDisk(root, workspaceId);
+    let disk;
+    try {
+      disk = await openDisk(root, workspaceId);
+    } catch (error) {
+      relayProbe.abort();
+      throw error;
+    }
+    const { name, release } = disk;
     const changes = new Map();
     let timer;
     const flush = () => {
@@ -386,10 +419,27 @@ export async function ensureKernel(workspaceId) {
       if (changes.size >= 512) flush();
       else if (timer === undefined) timer = setTimeout(flush, 100);
     });
+    // A boot without progress for this long is abandoned, so the queue of kernel
+    // requests is not blocked until reload. Toolchain setup has its own limits.
+    const boot = new AbortController();
+    let bootTimer;
+    let booted = false;
+    const bootProgress = () => {
+      clearTimeout(bootTimer);
+      if (!booted) bootTimer = setTimeout(() => boot.abort(), BOOT_STALL_MS);
+    };
+    bootProgress();
+    let diskProblem;
     let vm;
     try {
       vm = await sdk.createKernel({
         log: (message) => console.debug(message),
+        onProgress: bootProgress,
+        signal: boot.signal,
+        onDiskError: (_index, error) => {
+          console.warn("Linux disk save failed:", error);
+          diskProblem ??= `Linux could not save changes (${error?.name ?? error}). Free browser storage, then reload.`;
+        },
         worker: true,
         memoryMiB: config.memoryMiB ?? 512,
         memoryFallbackMiB: [256, 128],
@@ -404,6 +454,14 @@ export async function ensureKernel(workspaceId) {
       });
       // Drain the boot console independently of PTY sessions to avoid backpressure.
       vm.output.pipeTo(new WritableStream({ write() {} })).catch(() => {});
+      // The signal would stop a booted kernel, so it must not fire from here on.
+      booted = true;
+      clearTimeout(bootTimer);
+      const notice = vm.disks?.find((disk) => disk.notice)?.notice;
+      if (notice) {
+        console.warn("Linux data disk is not persistent:", notice);
+        diskProblem ??= `Linux changes in this tab are not saved (${notice}).`;
+      }
       await prepareToolchains(vm, sdk, base);
       await vm.addCommand("syntaxis-require-network", () =>
         requireGuestNetwork(config, ensureRelayReady),
@@ -416,9 +474,10 @@ export async function ensureKernel(workspaceId) {
         return "Linux node_modules is ready.\n";
       });
       await prepareWorkspaceDependencies(prepareDependencies);
-      checkWorkspace(revision);
+      await checkWorkspace(revision, root);
       const context = {
         vm,
+        fs,
         workspaceId,
         root,
         release,
@@ -435,9 +494,13 @@ export async function ensureKernel(workspaceId) {
         languageEndpoints: new Map(),
         languageProcesses: 0,
         pi: new GuestPi(vm),
+        get diskProblem() {
+          return diskProblem;
+        },
       };
       current = context;
       vm.exited.then(() => {
+        relayProbe.abort();
         flush();
         release();
         if (current === context) current = undefined;
@@ -448,11 +511,17 @@ export async function ensureKernel(workspaceId) {
       });
       return context;
     } catch (error) {
+      clearTimeout(bootTimer);
+      relayProbe.abort();
       if (vm) {
         vm.stop();
         await vm.exited;
       }
       release();
+      if (boot.signal.aborted)
+        throw new Error(
+          "Linux stopped making progress while starting. Check the connection and try again.",
+        );
       throw error;
     }
   });
@@ -602,28 +671,25 @@ export function createTerminalConnection(context) {
           attached.clear();
           attached.add(session.id);
           push({ type: "created", session: summary(session) });
-          pty.output
-            .pipeTo(
-              new WritableStream({
-                write(bytes) {
-                  session.sequence++;
-                  const combined = new Uint8Array(session.replay.length + bytes.length);
-                  combined.set(session.replay);
-                  combined.set(bytes, session.replay.length);
-                  session.replay = combined.slice(-65536);
-                  for (const conn of context.connections)
-                    if (conn.attached.has(session.id))
-                      conn.push({
-                        type: "output",
-                        session_id: session.id,
-                        sequence: session.sequence,
-                        data: Array.from(bytes),
-                        replay: false,
-                      });
-                },
-              }),
-            )
-            .catch(() => {});
+          const output = (bytes) => {
+            session.sequence++;
+            const combined = new Uint8Array(session.replay.length + bytes.length);
+            combined.set(session.replay);
+            combined.set(bytes, session.replay.length);
+            session.replay = combined.slice(-65536);
+            for (const conn of context.connections)
+              if (conn.attached.has(session.id))
+                conn.push({
+                  type: "output",
+                  session_id: session.id,
+                  sequence: session.sequence,
+                  data: Array.from(bytes),
+                  replay: false,
+                });
+          };
+          if (context.diskProblem)
+            output(new TextEncoder().encode(`\x1b[33m${context.diskProblem}\x1b[0m\r\n`));
+          pty.output.pipeTo(new WritableStream({ write: output })).catch(() => {});
           const finish = (end) => {
             session.lifecycle = end ? "exited" : "failed";
             session.exitCode = end?.type === "exit" ? end.code : null;
@@ -767,7 +833,7 @@ globalThis.SyntaxisBrowserKernel = {
       const db = await openRootRegistry();
       try {
         const disk = await registeredDisk(db, root, workspace.id);
-        checkWorkspace(revision);
+        await checkWorkspace(revision, root);
         if (!disk) return [];
       } finally {
         db.close();

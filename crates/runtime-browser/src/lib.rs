@@ -2,10 +2,6 @@
 
 #[cfg(target_arch = "wasm32")]
 mod ai_client;
-#[cfg(test)]
-mod ai_resource_format;
-#[cfg(test)]
-mod ai_tool_text;
 #[cfg(target_arch = "wasm32")]
 mod beforeunload;
 #[cfg(target_arch = "wasm32")]
@@ -92,6 +88,7 @@ pub fn services() -> AppServices {
                 .with_config(preview.clone())
                 .with_process(preview);
         }
+        kernel::register_events(workspace_events.clone());
         let ai = Rc::new(guest_ai::GuestAi);
         return services
             .with_workspace_catalog(Rc::new(BrowserWorkspaceCatalog))

@@ -1,11 +1,10 @@
 use crate::{AiQuery, Route};
 use dioxus::prelude::*;
-use syntaxis_app_contracts::PortHandle;
-use syntaxis_module_files::{FilesBeforeUnloadPort, FilesController, FilesQuery, FilesUiState};
+use syntaxis_module_files::FilesQuery;
 use syntaxis_module_terminal::TerminalQuery;
 use syntaxis_ui::prelude::{
-    AppIcon, Button, ButtonKind, DialogActions, DialogForm, Icon, Modal, ProjectIcon,
-    RuntimeStatusPopover, SkipLink, StatusBadge, Tone, WorkspaceHeader, WorkspaceModuleNav,
+    AppIcon, Icon, ProjectIcon, RuntimeStatusPopover, SkipLink, StatusBadge, Tone, WorkspaceHeader,
+    WorkspaceModuleNav,
 };
 use syntaxis_workspace::{WorkspaceRecord, WorkspaceSection};
 
@@ -22,32 +21,15 @@ pub fn WorkspaceShellFrame(
 ) -> Element {
     let slug = workspace.slug.clone();
     let page_title = format!("{} · {section_title}", workspace.name);
-    let files_ui = use_context::<FilesUiState>();
-    let files_controller = use_context::<FilesController>();
-    let mut pending_navigation = use_signal(|| None::<Route>);
-    let dirty = files_ui.has_dirty();
-    let navigator = use_navigator();
-    let beforeunload = use_context::<crate::AppServices>()
-        .files()
-        .and_then(|files| files.beforeunload())
-        .cloned();
-    use_beforeunload_guard(files_ui, beforeunload);
     rsx! {
         document::Title { "{page_title}" }
         main { class: "app-viewport flex w-full flex-col overflow-hidden",
             SkipLink { target_id: "workspace-main-content" }
             WorkspaceHeader {
-                // Leaving this shell drops its in-memory Files controller.
-                button {
+                // Unsaved edits stay open when leaving; Home marks the project.
+                Link {
                     class: "inline-flex size-8.5 items-center justify-center rounded-lg text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
-                    r#type: "button",
-                    onclick: move |_| {
-                        if dirty {
-                            pending_navigation.set(Some(Route::Home {}));
-                        } else {
-                            navigator.push(Route::Home {});
-                        }
-                    },
+                    to: Route::Home {},
                     title: "Back to projects",
                     "aria-label": "Back to projects",
                     "←"
@@ -72,44 +54,7 @@ pub fn WorkspaceShellFrame(
                 ShellNavItem { label: "AI", icon: AppIcon::Bot, active: active == WorkspaceSection::Ai, to: Route::Ai { slug: slug.clone(), query: AiQuery::default() } }
             }
         }
-        if let Some(target) = pending_navigation() {
-            Modal {
-                title: "Leave with unsaved changes?",
-                description: "One or more editor documents have unsaved changes.",
-                on_close: move |()| pending_navigation.set(None),
-                DialogForm {
-                    DialogActions {
-                        Button { label: "Stay", kind: ButtonKind::Ghost, onclick: move |_| pending_navigation.set(None) }
-                        Button { label: "Discard and leave", kind: ButtonKind::Danger, onclick: move |_| {
-                            files_ui.reset();
-                            files_controller.reset();
-                            pending_navigation.set(None);
-                            navigator.push(target.clone());
-                        } }
-                    }
-                }
-            }
-        }
     }
-}
-
-fn use_beforeunload_guard(
-    files_ui: FilesUiState,
-    beforeunload: Option<PortHandle<dyn FilesBeforeUnloadPort>>,
-) {
-    let effect_beforeunload = beforeunload.clone();
-    use_effect(move || {
-        let dirty = files_ui.has_dirty();
-        if let Some(beforeunload) = &effect_beforeunload {
-            beforeunload.set_dirty(dirty);
-        }
-    });
-
-    use_drop(move || {
-        if let Some(beforeunload) = beforeunload {
-            beforeunload.set_dirty(false);
-        }
-    });
 }
 
 #[component]

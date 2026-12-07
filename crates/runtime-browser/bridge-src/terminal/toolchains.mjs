@@ -118,16 +118,56 @@ done
   }
 }
 
-async function downloadToolchain(base, archive, label, signal) {
-  const response = await fetch(`${base}/toolchains/${archive}`, { mode: "same-origin", signal });
-  if (!response.ok)
-    throw new Error(`Could not download the ${label} toolchain (HTTP ${response.status}).`);
-  if (Number(response.headers.get("content-length")) > MAX_TOOLCHAIN_BYTES) {
-    throw new Error("Toolchain archive is too large.");
+// Slow connections can take minutes for an archive; a download that stops
+// receiving data fails after this long instead.
+export const downloadLimits = { stallMs: 60_000 };
+
+export async function downloadToolchain(base, archive, label, signal) {
+  const stalled = new AbortController();
+  let timer;
+  const wait = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => stalled.abort(), downloadLimits.stallMs);
+  };
+  const tooLarge = () => new Error("Toolchain archive is too large.");
+  wait();
+  try {
+    const response = await fetch(`${base}/toolchains/${archive}`, {
+      mode: "same-origin",
+      signal: AbortSignal.any([signal, stalled.signal]),
+    });
+    if (!response.ok)
+      throw new Error(`Could not download the ${label} toolchain (HTTP ${response.status}).`);
+    const declared = Number(response.headers.get("content-length"));
+    if (declared > MAX_TOOLCHAIN_BYTES) throw tooLarge();
+    // Fill one buffer of the declared size, so the archive is held only once.
+    let bytes = new Uint8Array(declared > 0 ? declared : 1024 * 1024);
+    let size = 0;
+    const reader = response.body.getReader();
+    for (;;) {
+      wait();
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (size + value.length > MAX_TOOLCHAIN_BYTES) {
+        await reader.cancel();
+        throw tooLarge();
+      }
+      if (size + value.length > bytes.length) {
+        const grown = new Uint8Array(Math.max(bytes.length * 2, size + value.length));
+        grown.set(bytes.subarray(0, size));
+        bytes = grown;
+      }
+      bytes.set(value, size);
+      size += value.length;
+    }
+    return size === bytes.length ? bytes : bytes.slice(0, size);
+  } catch (error) {
+    if (stalled.signal.aborted && !signal.aborted)
+      throw new Error(`The ${label} download stopped. Check the connection and try again.`);
+    throw error;
+  } finally {
+    clearTimeout(timer);
   }
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  if (bytes.length > MAX_TOOLCHAIN_BYTES) throw new Error("Toolchain archive is too large.");
-  return bytes;
 }
 
 function unpackAlpinePackages(bytes) {
@@ -180,15 +220,12 @@ async function installPi(vm, sdk, base, signal) {
   const options = { cwd: "/", signal, maxBuffer: 64 * 1024 };
   const installed = await vm.exec("test", ["-x", `${piPrefix}/bin/pi`], options);
   if (installed.exitCode === 0) return false;
-  const [archive, node] = await Promise.allSettled([
-    downloadToolchain(base, "pi.tar.gz", "Pi", signal),
-    installToolchain(vm, sdk, base, "node", signal),
-  ]);
-  if (node.status === "rejected") throw node.reason;
-  if (archive.status === "rejected") throw archive.reason;
+  // One archive at a time keeps memory use down on phones.
+  await installToolchain(vm, sdk, base, "node", signal);
   await registerToolchainFallbacks(vm, "node");
+  const archive = await downloadToolchain(base, "pi.tar.gz", "Pi", signal);
   const fs = new sdk.MemoryFs();
-  fs.writeFile("/pi.tar.gz", archive.value);
+  fs.writeFile("/pi.tar.gz", archive);
   const mount = await vm.mount("/mnt/syntaxis-pi", fs, { readOnly: true });
   try {
     const setup = String.raw`
@@ -254,7 +291,7 @@ fi
 }
 
 export async function prepareToolchains(vm, sdk, base) {
-  await installToolchain(vm, sdk, base, "git", AbortSignal.timeout(90_000));
+  await installToolchain(vm, sdk, base, "git", AbortSignal.timeout(10 * 60_000));
 
   await vm.addCommand("syntaxis-help", () => terminalHelp);
   const profile = await vm.exec(
@@ -291,7 +328,7 @@ PROFILE`,
         signal.throwIfAborted();
         const deadline = AbortSignal.any([
           signal,
-          AbortSignal.timeout(name === "pi" ? 180_000 : 90_000),
+          AbortSignal.timeout(name === "pi" ? 20 * 60_000 : 10 * 60_000),
         ]);
         const changed =
           name === "pi"

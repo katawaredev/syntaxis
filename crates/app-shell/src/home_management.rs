@@ -266,6 +266,9 @@ pub(crate) fn RecentWorkspaceRow(
     let can_remove = catalog.is_some_and(|port| port.supports_removing_from_recents());
     let can_delete = catalog.is_some_and(|port| port.supports_deleting_project_files(&workspace));
     let available = workspace.availability == WorkspaceAvailability::Available;
+    let unsaved = use_unsaved_edits(&workspace.slug);
+    let transfer = services.files().and_then(|files| files.transfer()).cloned();
+    let mut downloading = use_signal(|| false);
     let mut confirm_delete = use_signal(|| false);
     rsx! {
         article { class: "flex min-h-20 min-w-0 items-center rounded-xl border border-border bg-card hover:bg-accent/60",
@@ -278,20 +281,47 @@ pub(crate) fn RecentWorkspaceRow(
                     strong { class: "block truncate text-sm", "{workspace.name}" }
                     small { class: "block truncate font-mono text-[11px] text-muted-foreground", "{workspace.root}" }
                 }
+                if unsaved { StatusBadge { label: "Unsaved", tone: Tone::Warning } }
                 if workspace.availability == WorkspaceAvailability::Missing {
                     StatusBadge { label: "Missing", tone: Tone::Destructive }
                 } else if workspace.availability == WorkspaceAvailability::Checking {
                     StatusBadge { label: "Checking", tone: Tone::Neutral }
                 }
             }
-            if can_remove || can_delete {
+            if can_remove || can_delete || transfer.is_some() {
                 ProjectActions { name: workspace.name.clone(),
-                    RuntimeAction {
+                    if let Some(transfer) = transfer {
+                        // Browser storage can be cleared; a ZIP is a copy the user keeps.
+                        RuntimeAction {
+                            label: if downloading() { "Preparing ZIP…" } else { "Download ZIP" },
+                            disabled: downloading() || !available,
+                            onclick: {
+                                let workspace = workspace.clone();
+                                move |_| {
+                                    downloading.set(true);
+                                    let transfer = transfer.clone();
+                                    let workspace = workspace.clone();
+                                    spawn(async move {
+                                        match transfer.download_archive(&workspace).await {
+                                            Ok(summary) => on_notice.call(if unsaved {
+                                                (format!("Downloaded {}.zip with {} saved files. Unsaved editor changes are not included.", workspace.slug, summary.entries), Tone::Warning)
+                                            } else {
+                                                (format!("Downloaded {}.zip with {} files.", workspace.slug, summary.entries), Tone::Success)
+                                            }),
+                                            Err(error) => on_notice.call((error.message, Tone::Destructive)),
+                                        }
+                                        downloading.set(false);
+                                    });
+                                }
+                            },
+                        }
+                    }
+                    if can_remove || can_delete { RuntimeAction {
                         label: if can_delete { "Delete…" } else { "Remove from Recent…" },
                         destructive: can_delete,
                         disabled: false,
                         onclick: move |_| confirm_delete.set(true),
-                    }
+                    } }
                 }
             }
         }
@@ -319,6 +349,7 @@ fn ManagedWorkspaceRow(
         .expect("managed projects require a workspace management port");
     let available = workspace.availability == WorkspaceAvailability::Available;
     let missing = workspace.availability == WorkspaceAvailability::Missing;
+    let unsaved = use_unsaved_edits(&workspace.slug);
     let mut refreshing = use_signal(|| false);
     rsx! {
         article { class: "flex min-h-22 min-w-0 items-center border-b border-border first:rounded-t-xl last:rounded-b-xl last:border-b-0 hover:bg-accent/60 max-md:min-h-16",
@@ -331,6 +362,7 @@ fn ManagedWorkspaceRow(
                     div { class: "flex min-w-0 items-center gap-2",
                         strong { class: "min-w-0 truncate text-sm font-semibold max-md:max-w-[42%] max-md:shrink-0", "{workspace.name}" }
                         if local_label { span { class: "text-[11px] text-muted-foreground", "Local" } }
+                        if unsaved { StatusBadge { label: "Unsaved", tone: Tone::Warning } }
                         if missing { StatusBadge { label: "Missing", tone: Tone::Destructive } }
                         else if workspace.availability == WorkspaceAvailability::Checking { StatusBadge { label: "Checking", tone: Tone::Neutral } }
                         small { class: "hidden min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground max-md:block", "{workspace.root}" }
@@ -371,6 +403,12 @@ fn ManagedWorkspaceRow(
             }
         }
     }
+}
+
+/// Whether the project was left with unsaved editor changes in this tab.
+fn use_unsaved_edits(slug: &str) -> bool {
+    try_use_context::<crate::retained::RetainedWorkspaces>()
+        .is_some_and(|retained| retained.is_dirty(slug))
 }
 
 #[component]
@@ -624,6 +662,7 @@ fn DeleteDialog(
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let mut delete_files_failed = use_signal(|| false);
+    let retained = try_use_context::<crate::retained::RetainedWorkspaces>();
     let remove_files = delete_files() && !delete_files_failed();
     rsx! { Modal {
         title: format!("Remove {}?", workspace.name),
@@ -694,6 +733,9 @@ fn DeleteDialog(
                             busy.set(false);
                             match result {
                                 Ok(()) => {
+                                    if let Some(retained) = retained {
+                                        retained.discard(&workspace.slug);
+                                    }
                                     on_close.call(());
                                     on_notice.call(("Workspace removed.".into(), Tone::Success));
                                     on_changed.call(());

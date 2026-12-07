@@ -16,9 +16,13 @@ export default {
   async fetch(request) {
     const { method, headers } = request;
     const { origin, searchParams } = new URL(request.url);
-    const fetchSite = headers.get("sec-fetch-site");
+    // Browsers that run the app send Fetch Metadata. Requiring it keeps casual
+    // non-browser clients from using the relay as a general GitHub proxy.
     const requestOrigin = headers.get("origin");
-    if ((fetchSite && fetchSite !== "same-origin") || (requestOrigin && requestOrigin !== origin)) {
+    if (
+      headers.get("sec-fetch-site") !== "same-origin" ||
+      (requestOrigin && requestOrigin !== origin)
+    ) {
       return error(403, "The GitHub relay accepts same-origin requests.");
     }
     if (method !== "GET" && method !== "POST") {

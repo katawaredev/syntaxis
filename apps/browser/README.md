@@ -28,14 +28,21 @@ Compare the apps in the [runtime guide](../../docs/runtimes.md), or read about
 ## Files, Git, and AI
 
 - **Files.** Search and edit multiple files with separate unsaved buffers.
-  The explorer hides generated folders by default. Upload individual files or
-  import and export a ZIP. Imports add files without overwriting existing paths.
-  Selected folder handles can be restored when the browser grants access.
+  The explorer hides generated folders by default. Upload individual files, or
+  create a project from a ZIP archive with **New Project** or **Open Workspace**.
+  **Download ZIP** in a project's menu under **Recent projects** saves a copy
+  without `.git` or `node_modules`. Browsers can clear private storage, so keep
+  a pushed remote or a ZIP. Selected folder handles can be restored when the
+  browser grants access.
 - **Git.** The toolbar uses isomorphic-git on ordinary `.git` metadata. It supports
   diffs, staging, commits, history, branches, checkout, and HTTPS remotes.
-  Use native Git in the Linux terminal for SSH, signing, rebase, hooks, and
-  other commands outside the toolbar. Native Git uses its own credentials.
-  See [GitHub relay](#github-relay) for HTTPS transport.
+  Pull only fast-forwards; untracked files stay unless an incoming file would
+  replace them. Executable and symbolic link modes recorded in Git are kept, and
+  a link is checked out as a file that contains its target. Use native Git in
+  the Linux terminal for SSH, signing, merges, rebase, tags, hooks, mode changes,
+  and other commands outside the toolbar. Native Git uses its own credentials.
+  Toolbar access tokens last until reload. See [GitHub relay](#github-relay) for
+  HTTPS transport.
 - **Linux.** The live `/workspace` mount includes `.git` and generated directories.
   Installed tools persist on a separate browser-private disk. Mounts lack hard
   links, symlinks, and durable POSIX permissions. For workloads that need those,
@@ -125,16 +132,22 @@ a dedicated HTTPS origin, such as `https://preview.example.com` beside
 cookies with the browser app. The directory has its own Vercel config and can be
 deployed as a separate static project. Set
 `SYNTAXIS_BROWSER_PREVIEW_ORIGIN=https://preview.example.com` when building the
-browser app. Add that exact origin to the **browser app's** CSP `frame-src` if
-the host uses a frame allowlist. On other static hosts, serve the preview files
+browser app, and add that exact origin to `frame-src` in the **browser app's**
+CSP in [`vercel.json`](vercel.json). The Vercel build stops with a message when
+the CSP would block the origin, and Preview reports the same problem on other
+hosts whose CSP blocks it. On other static hosts, serve the preview files
 with the headers from [the preview host config](preview-host/vercel.json) and
 return 404 for unhandled paths.
 
 Preview forwards HTTP requests inside the browser over Unkernel's vsock. The
 preview host serves the bootstrap and service worker. It does not receive guest
 HTTP traffic. The preview frame runs on the separate origin and the connection is
-limited to the selected guest port. Reconnect after restarting the guest or when
-the preview worker loses its connection. WebSockets, automatic hot reload,
+limited to the selected guest port. Browsers stop an idle preview worker; the
+next link or address navigation in the frame reconnects and opens the requested
+page. Form posts and requests made without a navigation report that Preview
+disconnected, so reload the frame. Guest pages send same-origin referrers,
+which Safari needs to keep navigations connected; a page that sets
+`no-referrer` reconnects on each navigation instead. Reconnect after restarting the guest. WebSockets, automatic hot reload,
 browser cookies over the bridge, and shared preview links require the
 [self-hosted app](../../docs/deployment.md#application-previews).
 

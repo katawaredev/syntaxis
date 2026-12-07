@@ -652,7 +652,8 @@ fn download_export(filename: String, data_base64: String) {
             document.body.appendChild(link);
             link.click();
             link.remove();
-            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            // Safari can start the download after its confirmation prompt.
+            setTimeout(() => URL.revokeObjectURL(url), 60_000);
             "#,
         );
         let _ = script.send(filename);

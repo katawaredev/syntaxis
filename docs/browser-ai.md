@@ -10,6 +10,10 @@ the project's guest disk. When the app updates its pinned Pi version, it
 installs that version separately and continues using the project's existing
 chats and credentials.
 
+AI needs the same browser support as the terminal: JSPI and a cross-origin
+isolated page. On browsers without it, AI actions report that the browser
+cannot run unkernel.
+
 The browser runtime keeps guest-disk identity by directory handle where
 supported. When a browser cannot clone handles into IndexedDB, it uses a stable
 workspace key so the same project's Pi sessions and credentials remain available.

@@ -2,6 +2,17 @@
 // receives handles outside this root. Unsupported POSIX operations fail explicitly.
 const fail = (code, message) => Object.assign(new Error(message), { code });
 
+// WebKit writes the whole backing ArrayBuffer of a typed array passed to
+// FileSystemWritableFileStream.write() and ignores its byteOffset and byteLength
+// (FileSystemWritableFileStreamSink::fetchDataBytesForWrite). A guest write is a
+// view into its 9p frame, so Safari stored the frame header before the file
+// contents. Always hand the browser an exact, privately owned ArrayBuffer; the
+// copy also keeps the bytes stable while the write waits behind other mutations.
+export function exactBuffer(bytes) {
+  if (bytes instanceof ArrayBuffer) return bytes.slice(0);
+  return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength).slice().buffer;
+}
+
 export function workspaceParts(path) {
   const parts = String(path).split("/").filter(Boolean);
   if (
@@ -13,16 +24,59 @@ export function workspaceParts(path) {
   return parts;
 }
 
+// Opening a FileSystemWritableFileStream with keepExistingData copies the file
+// into a swap file, so one stream per 9p write made large writes quadratic. A
+// file being written keeps one stream. It commits when the file is read,
+// synced or closed, before any other change, and after this pause.
+export const STREAM_IDLE_MS = 250;
+
 export function createWorkspaceFs(root, changed = () => {}) {
   const modes = new Map();
   // Serialize mutations, including a complete read/modify/commit operation, so
   // separate guest descriptors cannot silently lose one another's writes.
   let pending = Promise.resolve();
-  const mutate = (operation) => {
-    const result = pending.then(operation);
+  // The open stream: { owner, writer, path, size, timer }.
+  let stream;
+  // Like a kernel's writeback, a failed commit is reported by the owning
+  // file's next write, fsync or close.
+  const commit = async () => {
+    const open = stream;
+    if (!open) return;
+    stream = undefined;
+    clearTimeout(open.timer);
+    try {
+      await open.writer.close();
+      changed(open.path, "modified");
+    } catch (error) {
+      await open.writer.abort().catch(() => {});
+      open.owner.error ??= error;
+    }
+  };
+  const mutate = (operation, { keepStream = false } = {}) => {
+    const result = pending.then(async () => {
+      if (!keepStream) await commit();
+      return operation();
+    });
     pending = result.catch(() => {});
     return result;
   };
+  // Waits for queued changes. A stat during a write reports the written size
+  // without committing, or writes would turn quadratic again.
+  const current = async (path, handle) => {
+    const open = await mutate(async () => (stream?.path === path ? stream : undefined), {
+      keepStream: true,
+    });
+    const attributes = await attr(path, handle ?? (await at(path)));
+    return open ? { ...attributes, size: open.size, mtimeMs: Date.now() } : attributes;
+  };
+  // Waits for queued changes, committing a stream that holds this path's data.
+  const settle = (path) =>
+    mutate(
+      async () => {
+        if (stream?.path === path) await commit();
+      },
+      { keepStream: true },
+    );
   const wrap = async (operation) => {
     try {
       return await operation();
@@ -73,48 +127,88 @@ export function createWorkspaceFs(root, changed = () => {}) {
     };
   };
   const fileObject = (path, handle, flags) => {
-    const update = (operation) =>
+    const owner = { error: undefined };
+    const reportFailure = () => {
+      const { error } = owner;
+      owner.error = undefined;
+      if (error) throw error;
+    };
+    const writable = async (keepExistingData) => {
+      if (stream?.owner === owner) return stream;
+      await commit();
+      const size = keepExistingData ? (await handle.getFile()).size : 0;
+      const writer = await handle.createWritable({ keepExistingData });
+      stream = { owner, writer, path, size, timer: undefined };
+      return stream;
+    };
+    // Runs one change on this file's open stream.
+    const update = (operation, keepExistingData = true) =>
       wrap(() =>
-        mutate(async () => {
-          if (!flags.write) throw fail("EACCES", "File was opened read-only");
-          const writer = await handle.createWritable({ keepExistingData: true });
-          try {
-            await operation(writer);
-            await writer.close();
-          } catch (error) {
-            await writer.abort().catch(() => {});
-            throw error;
-          }
-          changed(path, "modified");
-        }),
+        mutate(
+          async () => {
+            if (!flags.write) throw fail("EACCES", "File was opened read-only");
+            reportFailure();
+            const open = await writable(keepExistingData);
+            try {
+              await operation(open);
+            } catch (error) {
+              // A failed write errors the stream; like a failed writeback,
+              // the data not yet committed is lost.
+              stream = undefined;
+              clearTimeout(open.timer);
+              await open.writer.abort().catch(() => {});
+              throw error;
+            }
+            clearTimeout(open.timer);
+            open.timer = setTimeout(() => {
+              if (stream === open) mutate(() => {}).catch(() => {});
+            }, STREAM_IDLE_MS);
+          },
+          { keepStream: true },
+        ),
+      );
+    const finish = () =>
+      wrap(() =>
+        mutate(
+          async () => {
+            if (stream?.owner === owner) await commit();
+            reportFailure();
+          },
+          { keepStream: true },
+        ),
       );
     return {
       read: (offset, length) =>
         wrap(async () => {
-          await pending;
+          await settle(path);
           return new Uint8Array(
             await (await handle.getFile()).slice(offset, offset + length).arrayBuffer(),
           );
         }),
       write: async (offset, bytes) => {
-        // The guest may reuse or grow its WASM memory while this write waits
-        // behind another mutation or for createWritable(). Keep our own copy
-        // before crossing either async boundary.
-        // Reported on iOS Safari; treat this as a timing-sensitive buffer
-        // lifetime bug in our bridge, not expected Safari filesystem behavior.
-        const data = new Uint8Array(bytes);
-        await update(async (writer) => {
-          const position = flags.append ? (await handle.getFile()).size : offset;
-          await writer.write({ type: "write", position, data });
+        // Copy synchronously, before any await; see exactBuffer().
+        const data = exactBuffer(bytes);
+        await update(async (open) => {
+          const position = flags.append ? open.size : offset;
+          await open.writer.write({ type: "write", position, data });
+          open.size = Math.max(open.size, position + data.byteLength);
         });
-        return data.length;
+        return data.byteLength;
       },
-      getattr: () => wrap(() => attr(path, handle)),
+      getattr: () => wrap(() => current(path, handle)),
       setattr: async (attrs) => {
-        if (attrs.size !== undefined) await update((writer) => writer.truncate(attrs.size));
+        if (attrs.size !== undefined) {
+          const { size } = attrs;
+          // Truncating to zero needs no copy of the old contents.
+          await update(async (open) => {
+            if (open.size !== size) await open.writer.truncate(size);
+            open.size = size;
+          }, size !== 0);
+        }
         if (attrs.mode !== undefined) modes.set(path, attrs.mode & 0o777);
       },
-      fsync: () => pending,
+      fsync: finish,
+      close: finish,
     };
   };
   const copy = async (source, destDir, name) => {
@@ -134,11 +228,7 @@ export function createWorkspaceFs(root, changed = () => {}) {
     }
   };
   return {
-    getattr: (path) =>
-      wrap(async () => {
-        await pending;
-        return attr(path, await at(path));
-      }),
+    getattr: (path) => wrap(() => current(path)),
     readdir: (path) =>
       wrap(async () => {
         await pending;
@@ -252,7 +342,11 @@ export function createWorkspaceFs(root, changed = () => {}) {
     setattr: async (path, attrs) => {
       const file = await wrap(async () => fileObject(path, await at(path), { write: true }));
       await file.setattr(attrs);
+      await file.close();
     },
+    // Commits a pending write, such as before the page unloads.
+    flush: () => mutate(() => {}),
+    close: () => mutate(() => {}),
     // File System Access cannot represent these. Do not create fake links in
     // the user's directory or silently turn links into ordinary files.
     symlink: () => {

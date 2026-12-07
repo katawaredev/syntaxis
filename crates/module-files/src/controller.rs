@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, HashMap};
 
 use dioxus::prelude::{
-    Coroutine, ReadableExt, Signal, UnboundedReceiver, WritableExt, use_coroutine, use_resource,
-    use_signal,
+    Coroutine, ReadableExt, ScopeId, Signal, UnboundedReceiver, WritableExt, use_coroutine,
+    use_resource, use_signal,
 };
 use futures_util::{StreamExt, future::FutureExt};
 use syntaxis_app_contracts::{
@@ -37,6 +37,20 @@ pub fn use_files_ui_state() -> FilesUiState {
 }
 
 impl FilesUiState {
+    /// Creates Files UI state owned by `owner` rather than the calling component.
+    ///
+    /// Hosts use this, with [`crate::FilesController::new_in_scope`], to keep unsaved
+    /// buffers alive after the workspace route unmounts.
+    pub fn new_in_scope(owner: ScopeId) -> Self {
+        Self {
+            workspace_id: Signal::new_in_scope(None, owner),
+            active_path: Signal::new_in_scope(None, owner),
+            active_reference: Signal::new_in_scope(None, owner),
+            dirty_documents: Signal::new_in_scope(0, owner),
+            reset_revision: Signal::new_in_scope(0, owner),
+        }
+    }
+
     /// Activates a workspace and resets stale Files state when its identity changes.
     pub fn activate(mut self, workspace_id: WorkspaceId) {
         if self.workspace_id.peek().as_ref() == Some(&workspace_id) {
@@ -79,6 +93,11 @@ impl FilesUiState {
     /// Returns whether Files currently owns any modified documents.
     pub fn has_dirty(self) -> bool {
         (self.dirty_documents)() > 0
+    }
+
+    /// Like [`Self::has_dirty`], without subscribing the caller to changes.
+    pub fn peek_has_dirty(self) -> bool {
+        *self.dirty_documents.peek() > 0
     }
 
     /// Returns the controller reset generation.

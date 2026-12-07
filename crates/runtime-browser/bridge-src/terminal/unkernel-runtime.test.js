@@ -5,6 +5,7 @@ import {
   deploymentRelayUrl,
   developmentRelayUrl,
   relayUrl,
+  waitForRelayHealth,
 } from "./unkernel-runtime.js";
 
 test("Preview starts one guest process and closes it before running cleanup", async () => {
@@ -166,4 +167,25 @@ test("closing a terminal cannot resurrect its tab when the process exits later",
   await connection.send({ type: "list" });
   expect(await connection.receive()).toEqual({ type: "sessions", sessions: [] });
   connection.close();
+});
+
+test("a relay health probe stops when its guest fails to start", async () => {
+  const original = globalThis.fetch;
+  let requests = 0;
+  globalThis.fetch = async (_url, { signal }) => {
+    requests++;
+    await new Promise((_resolve, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  };
+  try {
+    const stop = new AbortController();
+    const probe = waitForRelayHealth(new URL("https://relay.example/health"), false, stop.signal);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    stop.abort();
+    expect(await probe).toBe(false);
+    expect(requests).toBe(1);
+  } finally {
+    globalThis.fetch = original;
+  }
 });

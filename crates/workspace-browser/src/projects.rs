@@ -92,7 +92,12 @@ impl BrowserProject {
         }
     }
 
-    async fn from_record(record: JsValue) -> WorkspaceResult<Self> {
+    /// Restores a catalog record. `private_projects` caches the OPFS projects
+    /// directory across records so listing does not reopen it for every entry.
+    async fn from_record(
+        record: JsValue,
+        private_projects: &mut Option<FileSystemDirectoryHandle>,
+    ) -> WorkspaceResult<Self> {
         let record = record
             .dyn_into::<Array>()
             .map_err(|_| WorkspaceError::internal())?;
@@ -122,8 +127,13 @@ impl BrowserProject {
             // OPFS directories are stable by path, so keep only project metadata
             // in IndexedDB and reacquire the handle. Safari cannot clone these
             // handles into IndexedDB on some supported versions.
-            let root = private_storage_root().await?;
-            let projects = get_directory_handle(&root, PRIVATE_PROJECTS, false).await?;
+            let projects = if let Some(projects) = private_projects {
+                projects.clone()
+            } else {
+                let root = private_storage_root().await?;
+                let projects = get_directory_handle(&root, PRIVATE_PROJECTS, false).await?;
+                private_projects.insert(projects).clone()
+            };
             get_directory_handle(&projects, &name, false).await?
         };
         Ok(Self {
@@ -301,8 +311,19 @@ async fn create_initialized_project(
             async move { create_child(&parent, slug, name, root, local, entries).await },
         )
         .await?;
+    if !local {
+        request_persistent_storage();
+    }
     set_active_root(Some(project.directory.clone()));
     Ok(project)
+}
+
+/// Asks the browser not to evict private projects under storage pressure.
+/// The browser decides, silently or with a prompt; the result is advisory.
+fn request_persistent_storage() {
+    if let Some(window) = web_sys::window() {
+        let _ = window.navigator().storage().persist();
+    }
 }
 
 async fn with_project_lock<T: 'static>(
@@ -411,9 +432,26 @@ pub async fn list_projects() -> WorkspaceResult<Vec<BrowserProject>> {
 
 async fn read_registered_projects() -> WorkspaceResult<Vec<BrowserProject>> {
     let records = read_projects().await?;
-    let mut projects = Vec::with_capacity(records.length() as usize);
+    let mut private_projects = None;
+    let mut projects = Vec::new();
     for record in records.iter() {
-        projects.push(BrowserProject::from_record(record).await?);
+        let fields = Array::from(&record);
+        let private_slug = (fields.get(4).as_bool() == Some(false))
+            .then(|| fields.get(0).as_string())
+            .flatten();
+        match BrowserProject::from_record(record, &mut private_projects).await {
+            Ok(project) => projects.push(project),
+            // A private project's OPFS folder cannot be reconnected once it is
+            // gone, for example after a deletion interrupted before its record
+            // was forgotten. Forget the record so it neither hides every other
+            // project nor resolves to a later project created with the same name.
+            Err(error) if error.code == ErrorCode::NotFound => {
+                if let Some(slug) = private_slug {
+                    let _ = delete_project_record(&slug).await;
+                }
+            }
+            Err(error) => return Err(error),
+        }
     }
     Ok(projects)
 }
@@ -430,7 +468,7 @@ pub async fn registered_project(slug: &str) -> WorkspaceResult<BrowserProject> {
             "This browser project is unavailable.",
         ));
     }
-    BrowserProject::from_record(record).await
+    BrowserProject::from_record(record, &mut None).await
 }
 
 /// Opens a registered project by its saved child handle.

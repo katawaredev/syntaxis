@@ -9,10 +9,7 @@ use syntaxis_module_ai::{
 };
 use syntaxis_workspace::WorkspaceRecord;
 
-use crate::{
-    bridge::{BrowserBridge, ensure_bridge},
-    kernel,
-};
+use crate::kernel;
 
 #[derive(Clone, Copy)]
 pub(super) struct GuestAi;
@@ -54,13 +51,19 @@ async fn call<T: DeserializeOwned>(
         (GuestWorkspace::from(workspace), operation, id, value),
     )
     .await
-    .map_err(|problem| error(problem.message))
+    .map_err(as_ai)
 }
 
 async fn auth<T: DeserializeOwned>(args: impl Serialize) -> Result<T, AppError> {
-    kernel::request("aiProviderAuth", args)
-        .await
-        .map_err(|problem| error(problem.message))
+    kernel::request("aiProviderAuth", args).await.map_err(as_ai)
+}
+
+/// Reports a Linux bridge error as an AI error, keeping its code.
+fn as_ai(problem: AppError) -> AppError {
+    AppError {
+        source: ErrorSource::Ai,
+        ..problem
+    }
 }
 
 #[async_trait(?Send)]
@@ -121,6 +124,8 @@ impl Drop for GuestStream {
 struct Frame {
     event: Option<AiEvent>,
     error: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
 }
 
 #[async_trait(?Send)]
@@ -128,7 +133,11 @@ impl AiEventStream for GuestStream {
     async fn receive(&mut self) -> Result<Option<AiEvent>, AppError> {
         let frame = self.0.recv::<Frame>().await.map_err(error)?;
         if let Some(error_message) = frame.error {
-            return Err(error(error_message));
+            return Err(kernel::classify(
+                error_message,
+                frame.kind.as_deref(),
+                ErrorSource::Ai,
+            ));
         }
         Ok(frame.event)
     }
@@ -140,7 +149,7 @@ async fn stream(
     operation: &str,
     value: impl Serialize,
 ) -> Result<Box<dyn AiEventStream>, AppError> {
-    ensure_bridge(BrowserBridge::Kernel).await.map_err(error)?;
+    kernel::ensure_kernel().await.map_err(as_ai)?;
     let eval = document::eval(
         r#"
         const [workspace, id, operation, value] = await dioxus.recv();
@@ -155,7 +164,8 @@ async fn stream(
           if (active) unsubscribe = remove;
           else remove();
         }).catch(error => {
-          if (active) dioxus.send({ error: error?.message ?? String(error) });
+          const kind = typeof error?.code === "string" ? error.code : error?.name;
+          if (active) dioxus.send({ error: error?.message ?? String(error), kind: kind ?? null });
           ended.resolve();
         });
         try { await Promise.race([stopped, ended.promise]); }
@@ -289,8 +299,12 @@ impl AiConversationPort for GuestAi {
             const link = document.createElement("a");
             link.download = name;
             link.href = url;
+            link.style.display = "none";
+            document.body.appendChild(link);
             link.click();
-            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            link.remove();
+            // Safari can start the download after its confirmation prompt.
+            setTimeout(() => URL.revokeObjectURL(url), 60_000);
             await dioxus.send(null);
         "#,
         );

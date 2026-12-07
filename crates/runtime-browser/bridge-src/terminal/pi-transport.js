@@ -1,21 +1,35 @@
 import { piPrefix } from "./toolchains.mjs";
 
-const MAX_FRAME = 16 * 1024 * 1024;
+// Matches the server's limit. Whole sessions, including tool output and
+// images, arrive in one record.
+export const MAX_FRAME = 32 * 1024 * 1024;
 const encoder = new TextEncoder();
 
 export async function readJsonLines(stream, receive) {
   const decoder = new TextDecoder("utf-8", { fatal: true });
-  let pending = "";
-  for await (const chunk of stream) {
-    const lines = (pending + decoder.decode(chunk, { stream: true })).split("\n");
-    pending = lines.pop();
-    if (pending.length > MAX_FRAME) throw new Error("Pi RPC frame is too large");
-    for (const line of lines) {
-      if (line.length > MAX_FRAME) throw new Error("Pi RPC frame is too large");
+  // Pieces of the unfinished line, joined once its newline arrives.
+  let pieces = [];
+  let length = 0;
+  const append = (text) => {
+    length += text.length;
+    if (length > MAX_FRAME) throw new Error("Pi RPC frame is too large");
+    if (text) pieces.push(text);
+  };
+  const take = (text) => {
+    let start = 0;
+    for (let end = text.indexOf("\n"); end !== -1; end = text.indexOf("\n", start)) {
+      append(text.slice(start, end));
+      const line = pieces.join("");
+      pieces = [];
+      length = 0;
       if (line.trim()) receive(JSON.parse(line));
+      start = end + 1;
     }
-  }
-  if (pending || decoder.decode()) throw new Error("Incomplete Pi RPC frame");
+    append(text.slice(start));
+  };
+  for await (const chunk of stream) take(decoder.decode(chunk, { stream: true }));
+  take(decoder.decode());
+  if (length) throw new Error("Incomplete Pi RPC frame");
 }
 
 export async function startPi(vm, args, onEvent, onClose) {
