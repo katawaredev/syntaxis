@@ -3,7 +3,7 @@ use dioxus::prelude::*;
 use syntaxis_module_files::FilesQuery;
 use syntaxis_module_terminal::TerminalQuery;
 use syntaxis_ui::prelude::{
-    AppIcon, Icon, ProjectIcon, RuntimeStatusPopover, SkipLink, StatusBadge, Tone, WorkspaceHeader,
+    AppIcon, Icon, ProjectIcon, RuntimeStatusPopover, SkipLink, Tone, WorkspaceHeader,
     WorkspaceModuleNav,
 };
 use syntaxis_workspace::{WorkspaceRecord, WorkspaceSection};
@@ -13,7 +13,6 @@ pub fn WorkspaceShellFrame(
     workspace: WorkspaceRecord,
     active: WorkspaceSection,
     section_title: String,
-    runtime_label: String,
     runtime_message: String,
     #[props(default = Tone::Neutral)] runtime_tone: Tone,
     header_actions: Element,
@@ -35,10 +34,7 @@ pub fn WorkspaceShellFrame(
                     "←"
                 }
                 ProjectIcon { name: workspace.name.clone(), icon: workspace.icon.clone(), compact: true }
-                div { class: "flex min-w-0 items-center gap-2",
-                    strong { class: "truncate text-[13px]", "{workspace.name}" }
-                    StatusBadge { label: runtime_label, tone: runtime_tone }
-                }
+                strong { class: "min-w-0 truncate text-[13px]", "{workspace.name}" }
                 div { class: "ml-auto flex items-center gap-1 pr-2 text-[11px] text-muted-foreground",
                     RuntimeStatusPopover { message: runtime_message, tone: runtime_tone }
                     {header_actions}

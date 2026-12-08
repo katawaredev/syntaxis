@@ -1518,7 +1518,6 @@ fn WorkspaceContent(slug: String, section: WorkspaceSection, title: String) -> E
                 workspace,
                 active: section,
                 section_title: title,
-                runtime_label: runtime_presentation.label,
                 runtime_message: runtime_presentation.message,
                 runtime_tone: runtime_presentation.tone,
                 header_actions: rsx! {
