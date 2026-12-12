@@ -1,9 +1,12 @@
 # Terminal renderer bridge
 
 `bridge-source.js` imports xterm and FitAddon. `bun run build:terminal` generates
-the ignored `crates/runtime-remote/assets/terminal.bundle.js`, including its CSS.
-The runtime adapter loads it idempotently when a terminal mounts; shared Terminal
-UI does not own script loading. The build cache hashes sources and package versions.
+the ignored `crates/runtime-web/assets/terminal.bundle.js`, including its CSS.
+Both runtimes load the same bundle on first use. Each mounted terminal uses
+one Dioxus channel. Rust sends the element ID first, then byte arrays for
+output, action names for controls and JSON null to close. The renderer sends
+typed events back on the same channel. Run `bun run test:terminal` to check
+session cleanup, message ordering and source links.
 
 Keep xterm unless a measured emulation or complex-script problem justifies a
 replacement. A renderer change needs source-link/disposal compatibility, compressed

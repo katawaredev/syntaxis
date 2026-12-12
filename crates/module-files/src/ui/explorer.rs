@@ -64,7 +64,10 @@ pub(super) fn Explorer(
     let mut visible_search_files = use_signal(|| 100_usize);
     let active_view = view();
     let filter_changes = active_view == ExplorerView::Files && changed_only();
-    let (changes_by_path, directory_changes, nodes) = if active_view == ExplorerView::Files {
+    let has_changes = git_status
+        .as_ref()
+        .is_some_and(|status| !status.changes.is_empty());
+    let (changes, nodes) = if active_view == ExplorerView::Files {
         let changes_by_path = git_status.map_or_else(BTreeMap::new, |status| {
             status
                 .changes
@@ -72,18 +75,29 @@ pub(super) fn Explorer(
                 .map(|change| (change.path.as_str().to_owned(), change))
                 .collect::<BTreeMap<_, _>>()
         });
-        let git_paths = changes_by_path.keys().cloned().collect::<BTreeSet<_>>();
+        let git_paths = filter_changes.then(|| changes_by_path.keys().cloned().collect());
         let directory_changes = directory_change_kinds(&changes_by_path);
         let nodes = tree.read().flattened_with_expansion(
             "",
-            filter_changes.then_some(&git_paths),
+            git_paths.as_ref(),
             &ignored_paths,
             show_ignored(),
             filter_changes,
         );
-        (changes_by_path, directory_changes, nodes)
+        let changes = nodes
+            .iter()
+            .filter_map(|node| {
+                let path = node.entry.path.as_str();
+                changes_by_path
+                    .get(path)
+                    .and_then(explorer_change_kind)
+                    .or_else(|| directory_changes.get(path).copied())
+                    .map(|kind| (path.to_owned(), kind))
+            })
+            .collect::<BTreeMap<_, _>>();
+        (changes, nodes)
     } else {
-        (BTreeMap::new(), BTreeMap::new(), Vec::new())
+        (BTreeMap::new(), Vec::new())
     };
     let search_query = search();
     let mut search_results = use_resource(move || {
@@ -136,10 +150,10 @@ pub(super) fn Explorer(
             if active_view == ExplorerView::Files {
                 ExplorerToolbar {
                     pending,
-                    selected: selected_entry().is_some(),
+                    selected: selected_entry.read().is_some(),
                     changed_only: changed_only(),
                     show_ignored: show_ignored(),
-                    changed_only_disabled: changes_by_path.is_empty() && !changed_only(),
+                    changed_only_disabled: !has_changes && !filter_changes,
                     menu_open: file_menu,
                     on_action: move |action| match action {
                         ExplorerAction::CreateFile => on_action.call(FileAction::CreateFile),
@@ -334,25 +348,14 @@ pub(super) fn Explorer(
                     }
                 } else {
                     FileTree {
-                        nodes: nodes.clone(),
-                        selected_path: selected_entry().map(|entry| entry.path.as_str().to_owned()),
-                        changes: nodes
-                            .iter()
-                            .filter_map(|node| {
-                                changes_by_path
-                                    .get(node.entry.path.as_str())
-                                    .and_then(explorer_change_kind)
-                                    .or_else(|| { directory_changes.get(node.entry.path.as_str()).copied() })
-                                    .map(|change| { (node.entry.path.as_str().to_owned(), change) })
-                            })
-                            .collect(),
+                        nodes,
+                        selected_path: selected_entry.read().as_ref().map(|entry| entry.path.as_str().to_owned()),
+                        changes,
                         loading,
                         load_failed,
                         lock_directories_open: filter_changes,
-                        empty_message: if changed_only() { "No Git changes."
-                                                                                                                                                                                                                                                                                                        .to_owned() } else { "This workspace is empty.".to_owned() },
-                        on_select: move |
-                                                                                                                                                                                                                                                                                                        entry | selected_entry.set(Some(entry)),
+                        empty_message: if filter_changes { "No Git changes.".to_owned() } else { "This workspace is empty.".to_owned() },
+                        on_select: move |entry| selected_entry.set(Some(entry)),
                         on_open,
                         on_expand,
                     }

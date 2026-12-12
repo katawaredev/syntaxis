@@ -26,7 +26,7 @@ Workspace crates separate shared types from host implementations:
 - `ui` — shared components.
 
 Authored browser bridge sources live with their owners under
-`crates/code-editor/bridge-src/`, `crates/runtime-remote/bridge-src/`, and
+`crates/code-editor/bridge-src/`, `crates/runtime-web/bridge-src/`, and
 `crates/runtime-browser/bridge-src/`. Their generated bundles are crate-local assets.
 
 ## Setup
@@ -82,7 +82,7 @@ Prefer `just serve-server [host] [port]` and `just serve-browser [host] [port]`.
 `just serve-browser` and its `just browser` alias omit WebAssembly debug symbols
 to reduce memory use during bundling. For source-level Wasm debugging, run
 `dx serve --package syntaxis-browser --platform web --cross-origin-policy --debug-symbols true`
-after `just build-assets`.
+after `just build-browser-assets`.
 Use the package name to select the runtime when invoking Dioxus directly.
 The `web` platform selects the same compilation target for either package.
 See the [command map](runtimes.md#launch-commands) for launch recipes.
@@ -104,13 +104,16 @@ just serve-lan 8080 192.168.1.10    # substitute your own trusted LAN IP
 
 ## Generated assets
 
-```bash
-just build-assets
-```
+The launch recipes prepare the assets their app needs. For direct Cargo or
+Dioxus builds, run the matching recipe first.
 
-This builds the CodeMirror, terminal, and browser runtime bundles (including Pi AI)
-and regenerates server Pi settings metadata. The settings
-generator reads the pinned Pi package and writes `crates/runtime-remote/src/ai/generated_settings.rs`. It validates every
+| Recipe | What it prepares |
+| --- | --- |
+| `just build-server-assets` | CodeMirror, xterm and server Pi settings |
+| `just build-browser-assets` | CodeMirror, xterm, Linux guest and toolchains, ZIP import and Git |
+| `just build-assets` | Both sets for workspace checks and release comparisons |
+
+The server Pi settings generator reads the pinned Pi package and writes `crates/runtime-remote/src/ai/generated_settings.rs`. It validates every
 curated setting and setter on each run and hashes only the extracted metadata, so unrelated Pi
 documentation changes do not churn the generated Rust file. Runtime capability checks are per setter,
 not tied to Pi's version number.

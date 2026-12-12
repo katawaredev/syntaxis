@@ -28,6 +28,15 @@ Rust/build validation workflow, which auto-fixes code. In a container use
 `mise run qa` or `mise run qa:server`; otherwise use native project tools.
 Documentation-only edits do not need this workflow.
 
+## Explorer benchmark
+
+Run `cargo run --release -p syntaxis-editor --example explorer` on the same
+machine before and after changing tree traversal. The fixture has 1,000 directories,
+10,000 files, 500 changed paths and 250 ignored paths. Each mode checks the row
+count, warms up once and reports the median of 15 runs. This measures native
+tree projection including allocation and disposal. Browser rendering, filesystem
+access and Git status collection are outside the timed section.
+
 ## Browser integration
 
 Build the browser app, serve its static output on port 4174, then run:

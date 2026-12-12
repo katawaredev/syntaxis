@@ -1,21 +1,14 @@
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import { parseSourceLocations } from "./source-links.js";
+import { runSession } from "./session.js";
 
 const instances = new Map();
 
 function themeColor(container, property, fallback) {
   return getComputedStyle(container).getPropertyValue(property).trim() || fallback;
 }
-function emit(kind, id, detail = {}) {
-  window.dispatchEvent(
-    new CustomEvent("syntaxis-terminal", {
-      detail: { kind, id, ...detail },
-    }),
-  );
-}
-
-function sourceLinks(term, id, row) {
+function sourceLinks(term, emit, row) {
   const line = term.buffer.active.getLine(row - 1);
   if (!line) return [];
   const text = line.translateToString(true);
@@ -34,7 +27,7 @@ function sourceLinks(term, id, row) {
       activate(event) {
         event.preventDefault();
         event.stopPropagation();
-        emit("source_link", id, {
+        emit("source_link", {
           path: location.path,
           line: location.line,
           column: location.column,
@@ -139,7 +132,7 @@ function installTouchScrolling(term, container) {
   };
 }
 
-async function mount(id) {
+function mount(id, emit) {
   dispose(id);
 
   const container = document.getElementById(id);
@@ -174,10 +167,10 @@ async function mount(id) {
   term.loadAddon(fitAddon);
   term.open(container);
   const touchScrolling = installTouchScrolling(term, container);
-  const dataSubscription = term.onData((data) => emit("input", id, { data }));
+  const dataSubscription = term.onData((data) => emit("input", { data }));
   const resizeSubscription = term.onResize(({ cols, rows }) => {
     const rect = container.getBoundingClientRect();
-    emit("resize", id, {
+    emit("resize", {
       columns: cols,
       rows,
       pixelWidth: Math.min(65535, Math.round(rect.width)),
@@ -186,7 +179,7 @@ async function mount(id) {
   });
   const linkSubscription = term.registerLinkProvider({
     provideLinks(row, callback) {
-      callback(sourceLinks(term, id, row));
+      callback(sourceLinks(term, emit, row));
     },
   });
   let fitFrame = null;
@@ -200,6 +193,7 @@ async function mount(id) {
   const resizeObserver = new ResizeObserver(fit);
   resizeObserver.observe(container);
   instances.set(id, {
+    emit,
     term,
     fitAddon,
     container,
@@ -212,7 +206,7 @@ async function mount(id) {
   fit();
   // The terminal can receive data as soon as it is mounted, even when a tab
   // is not painting. Fitting still waits for layout on the next frame.
-  emit("ready", id);
+  emit("ready");
 }
 
 function write(id, data) {
@@ -221,11 +215,8 @@ function write(id, data) {
 
 async function action(id, name) {
   const instance = instances.get(id);
-  if (!instance) {
-    emit("action_result", id, { action: name, ok: false, message: "Terminal is not ready" });
-    return;
-  }
-  const { term, fitAddon } = instance;
+  if (!instance) return;
+  const { term, fitAddon, emit } = instance;
   try {
     switch (name) {
       case "clear":
@@ -237,7 +228,7 @@ async function action(id, name) {
         if (!navigator.clipboard?.writeText)
           throw new Error("Clipboard write access is unavailable");
         await navigator.clipboard.writeText(selection);
-        emit("action_result", id, { action: name, ok: true, message: "Selection copied" });
+        emit("action_result", { action: name, ok: true, message: "Selection copied" });
         break;
       }
       case "copy_all": {
@@ -248,7 +239,7 @@ async function action(id, name) {
         term.clearSelection();
         if (!contents) throw new Error("Terminal has no output to copy");
         await navigator.clipboard.writeText(contents);
-        emit("action_result", id, { action: name, ok: true, message: "Terminal contents copied" });
+        emit("action_result", { action: name, ok: true, message: "Terminal contents copied" });
         break;
       }
       case "paste": {
@@ -256,18 +247,19 @@ async function action(id, name) {
         const text = await navigator.clipboard.readText();
         if (!text) throw new Error("Clipboard is empty");
         term.paste(text);
-        emit("action_result", id, { action: name, ok: true, message: "Clipboard pasted" });
+        emit("action_result", { action: name, ok: true, message: "Clipboard pasted" });
         break;
       }
       case "focus":
-        term.focus();
+        if (term.textarea) term.textarea.focus({ preventScroll: true });
+        else term.focus();
         break;
       case "fit":
         fitAddon.fit();
         break;
     }
   } catch (error) {
-    emit("action_result", id, {
+    emit("action_result", {
       action: name,
       ok: false,
       message: String(error?.message ?? error),
@@ -285,4 +277,7 @@ function dispose(id) {
   instances.delete(id);
 }
 
-window.SyntaxisTerminalBridge = { version: 1, mount, write, action, dispose };
+window.SyntaxisTerminalBridge = {
+  version: 2,
+  run: (channel) => runSession(channel, { mount, write, action, dispose }),
+};

@@ -8,7 +8,7 @@ thread_local! {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct BrowserFilesBeforeUnload;
+pub struct BrowserFilesBeforeUnload;
 
 impl FilesBeforeUnloadPort for BrowserFilesBeforeUnload {
     fn set_dirty(&self, dirty: bool) {

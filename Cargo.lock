@@ -6237,6 +6237,7 @@ dependencies = [
  "syntaxis-module-preview",
  "syntaxis-module-terminal",
  "syntaxis-notifications",
+ "syntaxis-runtime-web",
  "syntaxis-terminal",
  "syntaxis-workspace",
  "syntaxis-workspace-browser",
@@ -6258,8 +6259,6 @@ dependencies = [
  "futures-lite",
  "futures-util",
  "getrandom 0.4.3",
- "js-sys",
- "manganis",
  "regex",
  "reqwest 0.13.5",
  "rustls",
@@ -6281,6 +6280,7 @@ dependencies = [
  "syntaxis-module-terminal",
  "syntaxis-notifications",
  "syntaxis-notifications-host",
+ "syntaxis-runtime-web",
  "syntaxis-terminal",
  "syntaxis-terminal-host",
  "syntaxis-workspace",
@@ -6291,9 +6291,25 @@ dependencies = [
  "tokio-util",
  "toml 1.2.3+spec-1.1.0",
  "url",
+ "webpki-roots 1.0.12",
+]
+
+[[package]]
+name = "syntaxis-runtime-web"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "dioxus",
+ "js-sys",
+ "manganis",
+ "serde",
+ "serde_json",
+ "syntaxis-app-contracts",
+ "syntaxis-module-files",
+ "syntaxis-module-terminal",
  "wasm-bindgen",
  "web-sys",
- "webpki-roots 1.0.12",
 ]
 
 [[package]]

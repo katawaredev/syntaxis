@@ -3,8 +3,6 @@
 #[cfg(target_arch = "wasm32")]
 mod ai_client;
 #[cfg(target_arch = "wasm32")]
-mod beforeunload;
-#[cfg(target_arch = "wasm32")]
 mod bridge;
 #[cfg(target_arch = "wasm32")]
 mod files;
@@ -27,8 +25,6 @@ mod project_starters;
 #[cfg(target_arch = "wasm32")]
 mod terminal;
 #[cfg(target_arch = "wasm32")]
-mod terminal_renderer;
-#[cfg(target_arch = "wasm32")]
 mod terminal_transport;
 #[cfg(target_arch = "wasm32")]
 mod transfer;
@@ -39,14 +35,15 @@ use syntaxis_app_contracts::WorkspaceEventBus;
 use syntaxis_app_shell::AppServices;
 
 #[cfg(target_arch = "wasm32")]
-pub use files::{
-    BrowserFilesClipboard, BrowserFilesSession, BrowserImagePreview, BrowserWorkspaceFiles,
-    BrowserWorkspaceSearch,
-};
+pub use files::{BrowserFilesSession, BrowserWorkspaceFiles, BrowserWorkspaceSearch};
 #[cfg(target_arch = "wasm32")]
 pub use git::BrowserGitAdapter;
 #[cfg(target_arch = "wasm32")]
 pub use preview::BrowserPreviewAdapter;
+#[cfg(target_arch = "wasm32")]
+pub use syntaxis_runtime_web::{
+    BrowserClipboard as BrowserFilesClipboard, ClientImagePreview as BrowserImagePreview,
+};
 #[cfg(target_arch = "wasm32")]
 pub use terminal::BrowserTerminalAdapter;
 #[cfg(target_arch = "wasm32")]
@@ -97,7 +94,7 @@ pub fn services() -> AppServices {
             .with_runtime_status(Rc::new(BrowserWorkspaceCatalog))
             .with_files(
                 FilesPorts::new(files, search, session)
-                    .with_beforeunload(Rc::new(beforeunload::BrowserFilesBeforeUnload))
+                    .with_beforeunload(Rc::new(syntaxis_runtime_web::BrowserFilesBeforeUnload))
                     .with_language_services(Rc::new(language_services::BrowserLanguageServices {
                         events: workspace_events.clone(),
                     }))
@@ -112,7 +109,7 @@ pub fn services() -> AppServices {
                     .with_commands(terminal.clone())
                     .with_transport(terminal.clone())
                     .with_network(terminal.clone())
-                    .with_renderer(Rc::new(terminal_renderer::BrowserTerminalRenderer))
+                    .with_renderer(Rc::new(syntaxis_runtime_web::DioxusTerminalRenderer))
                     .with_command_runner(terminal),
             )
             .with_git(

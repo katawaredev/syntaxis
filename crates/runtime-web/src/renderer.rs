@@ -5,22 +5,20 @@
 
 use async_trait::async_trait;
 use dioxus::prelude::{Asset, asset, document};
-use futures::lock::Mutex;
 use serde::Deserialize;
 use syntaxis_app_contracts::{AppError, AppErrorCode, ErrorSource, PortHandle, RetryAdvice};
 use syntaxis_module_terminal::{
     RendererAction, TerminalRendererEvent, TerminalRendererPort, TerminalRendererSession,
 };
 
-const TERMINAL_SCRIPT: Asset = asset!("/assets/browser-xterm.bundle.js");
-const TERMINAL_BRIDGE_VERSION: u32 = 1;
+const TERMINAL_SCRIPT: Asset = asset!("/assets/terminal.bundle.js");
+const TERMINAL_BRIDGE_VERSION: u32 = 2;
 
 #[derive(Clone, Copy, Debug, Default)]
-pub struct BrowserTerminalRenderer;
+pub struct DioxusTerminalRenderer;
 
-struct BrowserTerminalRendererSession {
-    element_id: String,
-    events: Mutex<dioxus::document::Eval>,
+struct DioxusTerminalRendererSession {
+    channel: document::Eval,
 }
 
 #[derive(Deserialize)]
@@ -62,74 +60,15 @@ struct BridgeLoadResponse {
 }
 
 #[async_trait(?Send)]
-impl TerminalRendererPort for BrowserTerminalRenderer {
+impl TerminalRendererPort for DioxusTerminalRenderer {
     async fn mount(
         &self,
         element_id: &str,
     ) -> Result<PortHandle<dyn TerminalRendererSession>, AppError> {
         ensure_terminal_bridge().await?;
-        let events = document::eval(
-            r#"
-            const id = await dioxus.recv();
-            const listener = event => {
-                if (event.detail?.id === id) dioxus.send(event.detail);
-            };
-            window.addEventListener("syntaxis-terminal", listener);
-            const viewport = window.matchMedia("(pointer: coarse)").matches
-                ? window.visualViewport
-                : null;
-            const container = document.getElementById(id);
-            const shell = container?.closest("[data-terminal-shell]");
-            const originalMaxHeight = shell?.style.maxHeight ?? "";
-            let fitFrame = null;
-            const fitVisibleTerminal = () => {
-                if (!viewport || !shell) return;
-                const visibleBottom = viewport.offsetTop + viewport.height;
-                const available = Math.max(160, Math.floor(visibleBottom - shell.getBoundingClientRect().top));
-                shell.style.maxHeight = `${available}px`;
-                if (fitFrame !== null) cancelAnimationFrame(fitFrame);
-                fitFrame = requestAnimationFrame(() => {
-                    window.SyntaxisTerminalBridge?.action(id, "fit");
-                    fitFrame = null;
-                });
-            };
-            viewport?.addEventListener("resize", fitVisibleTerminal);
-            viewport?.addEventListener("scroll", fitVisibleTerminal);
-            fitVisibleTerminal();
-            await dioxus.recv();
-            window.removeEventListener("syntaxis-terminal", listener);
-            viewport?.removeEventListener("resize", fitVisibleTerminal);
-            viewport?.removeEventListener("scroll", fitVisibleTerminal);
-            if (fitFrame !== null) cancelAnimationFrame(fitFrame);
-            if (shell) shell.style.maxHeight = originalMaxHeight;
-            "#,
-        );
-        events.send(element_id).map_err(renderer_error)?;
-        let mount = document::eval(
-            r#"
-            const id = await dioxus.recv();
-            try {
-                if (window.SyntaxisTerminalBridge?.version !== 1) {
-                    throw new Error("Terminal renderer is unavailable or incompatible");
-                }
-                await window.SyntaxisTerminalBridge.mount(id);
-                const container = document.getElementById(id);
-                if (!window.matchMedia("(pointer: coarse)").matches &&
-                    (document.activeElement === document.body || document.activeElement === container)) {
-                    container?.querySelector(".xterm-helper-textarea")?.focus({ preventScroll: true });
-                }
-            } catch (error) {
-                window.dispatchEvent(new CustomEvent("syntaxis-terminal", {
-                    detail: { kind: "error", id, message: String(error?.message ?? error) },
-                }));
-            }
-            "#,
-        );
-        mount.send(element_id).map_err(renderer_error)?;
-        Ok(PortHandle::new(BrowserTerminalRendererSession {
-            element_id: element_id.to_owned(),
-            events: Mutex::new(events),
-        }))
+        let channel = document::eval("await window.SyntaxisTerminalBridge.run(dioxus);");
+        channel.send(element_id).map_err(renderer_error)?;
+        Ok(PortHandle::new(DioxusTerminalRendererSession { channel }))
     }
 }
 
@@ -194,11 +133,12 @@ async fn ensure_terminal_bridge() -> Result<(), AppError> {
 }
 
 #[async_trait(?Send)]
-impl TerminalRendererSession for BrowserTerminalRendererSession {
+impl TerminalRendererSession for DioxusTerminalRendererSession {
     async fn receive(&self) -> Result<TerminalRendererEvent, AppError> {
-        self.events
-            .lock()
-            .await
+        // Eval is a copyable channel handle. Only the reader needs a mutable
+        // handle, so closing a session never waits for a pending receive.
+        let mut reader = self.channel;
+        reader
             .recv::<BridgeEvent>()
             .await
             .map(map_event)
@@ -206,46 +146,16 @@ impl TerminalRendererSession for BrowserTerminalRendererSession {
     }
 
     async fn write(&self, data: Vec<u8>) -> Result<(), AppError> {
-        let write = document::eval(
-            r"
-            const [id, data] = await dioxus.recv();
-            window.SyntaxisTerminalBridge?.write(id, data);
-            ",
-        );
-        write
-            .send((self.element_id.clone(), data))
-            .map_err(renderer_error)
+        self.channel.send(data).map_err(renderer_error)
     }
 
     async fn action(&self, action: RendererAction) -> Result<(), AppError> {
-        let command = document::eval(
-            r#"
-            const [id, action] = await dioxus.recv();
-            if (action === "focus") {
-                const input = document.getElementById(id)?.querySelector("textarea");
-                if (input instanceof HTMLTextAreaElement) input.focus({ preventScroll: true });
-                else window.SyntaxisTerminalBridge?.action(id, action);
-            } else {
-                window.SyntaxisTerminalBridge?.action(id, action);
-            }
-            "#,
-        );
-        command
-            .send((self.element_id.clone(), action.name()))
-            .map_err(renderer_error)
+        self.channel.send(action.name()).map_err(renderer_error)
     }
 
     fn close(&self) {
-        if let Some(events) = self.events.try_lock() {
-            let _ = events.send(true);
-        }
-        let dispose = document::eval(
-            r"
-            const id = await dioxus.recv();
-            window.SyntaxisTerminalBridge?.dispose(id);
-            ",
-        );
-        let _ = dispose.send(self.element_id.clone());
+        // JSON null terminates the loop after all earlier bytes and actions.
+        let _ = self.channel.send(());
     }
 }
 

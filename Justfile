@@ -138,8 +138,14 @@ build-editor: install-js
 build-pi-settings: install-js
     bun run generate:pi-settings
 
-# Build all npm-backed application assets. Each generator has its own cache key.
-build-assets: build-editor build-terminal build-browser-terminal build-browser-archive build-browser-git build-pi-settings
+# Server development needs no Linux guest, browser Git or archive bundles.
+build-server-assets: build-editor build-terminal build-pi-settings
+
+# The browser terminal build also prepares the shared xterm renderer.
+build-browser-assets: build-editor build-browser-terminal build-browser-archive build-browser-git
+
+# Build both products for workspace checks and release comparisons.
+build-assets: build-browser-assets build-pi-settings
 
 build-browser-ai: install-js
     bun run build:browser-ai
@@ -251,7 +257,7 @@ auth-password:
     cargo run --quiet --package syntaxis-server --no-default-features --features server -- hash-password
 
 # Start the server-backed app for a specific Dioxus platform (not a runtime selector).
-serve-server-platform platform=default_platform host=default_host port=default_port: build-assets
+serve-server-platform platform=default_platform host=default_host port=default_port: build-server-assets
     #!/usr/bin/env bash
     set -euo pipefail
     host="{{ host }}"
@@ -272,22 +278,22 @@ serve-server host=default_host port=default_port: (serve-server-platform "web" h
 server host=default_host port=default_port: (serve-server host port)
 
 # Start the browser-only development server.
-serve-browser host=default_host port=default_port: build-assets
+serve-browser host=default_host port=default_port: build-browser-assets
     exec node scripts/serve-browser.mjs "{{ host }}" "{{ port }}"
 
 # Short alias for the browser-only development server.
 browser host=default_host port=default_port: (serve-browser host port)
 
 # Start the desktop development server.
-serve-desktop: build-assets
+serve-desktop: build-server-assets
     dx serve --package syntaxis-server --platform desktop
 
 # Start the mobile development server.
-serve-mobile: build-assets
+serve-mobile: build-server-assets
     dx serve --package syntaxis-server --platform mobile
 
 # Server-backed LAN development; use the configured password or warn and bypass debug login.
-serve-lan port=default_port host="0.0.0.0": build-assets
+serve-lan port=default_port host="0.0.0.0": build-server-assets
     #!/usr/bin/env bash
     set -euo pipefail
 
@@ -326,7 +332,7 @@ lan port=default_port host="0.0.0.0": (serve-lan port host)
 #   just build
 #   just build desktop
 # just build web release
-build platform=default_platform profile="debug": build-assets
+build platform=default_platform profile="debug": build-server-assets
     #!/usr/bin/env bash
     set -euo pipefail
 
@@ -343,7 +349,7 @@ build platform=default_platform profile="debug": build-assets
     dx "${args[@]}"
 
 # Build an optimized release.
-release platform=default_platform: build-assets
+release platform=default_platform: build-server-assets
     dx build --package syntaxis-server --platform "{{ platform }}" --release
 
 # Build both web applications in release mode and report raw/gzip/Brotli WASM sizes.

@@ -1,8 +1,9 @@
-//! Shared route models and, incrementally, the common application shell.
+//! Shared application shell, document head and routes.
 
 mod active_workspace;
 mod android;
 pub use android::{AndroidShellPort, AndroidState};
+mod head;
 mod home_management;
 mod notifications;
 mod project_templates;
@@ -14,6 +15,7 @@ mod shell;
 mod workspaces;
 
 pub use active_workspace::{ActiveWorkspace, use_active_workspace};
+pub use head::{AppHead, FAVICON, GEIST_FONT, use_app_services};
 pub use notifications::{NotificationCenter, NotificationPort, NotificationSocket};
 pub use project_templates::ProjectTemplate;
 pub use query::AiQuery;

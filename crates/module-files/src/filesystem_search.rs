@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 
 use async_trait::async_trait;
 use syntaxis_app_contracts::AppError;
@@ -46,6 +46,15 @@ where
             return Ok(SearchResults::default());
         }
 
+        let ignored = if request.show_ignored {
+            BTreeSet::new()
+        } else {
+            request
+                .ignored_paths
+                .iter()
+                .map(RelativePath::as_str)
+                .collect()
+        };
         let mut pending = VecDeque::from([RelativePath::root()]);
         let mut results = Vec::new();
         let mut scanned_bytes = 0_u64;
@@ -58,9 +67,7 @@ where
                 .map_err(files_error)?
             {
                 let path = entry.path.as_str();
-                if is_reserved(path)
-                    || (!request.show_ignored && is_ignored(path, &request.ignored_paths))
-                {
+                if is_reserved(path) || syntaxis_editor::path_is_ignored(path, &ignored) {
                     continue;
                 }
                 match entry.kind {
@@ -135,15 +142,6 @@ where
 
 fn is_reserved(path: &str) -> bool {
     path == ".git" || path.starts_with(".git/")
-}
-
-fn is_ignored(path: &str, ignored_paths: &[RelativePath]) -> bool {
-    ignored_paths.iter().any(|ignored| {
-        path == ignored.as_str()
-            || path
-                .strip_prefix(ignored.as_str())
-                .is_some_and(|suffix| suffix.starts_with('/'))
-    })
 }
 
 #[cfg(test)]

@@ -1,8 +1,16 @@
 # Getting started
 
-This guide installs the self-hosted server app on Linux with Docker Compose. For
-the standalone app without a server, see [Syntaxis Browser](../apps/browser/README.md).
-Read the [security model](security.md) before exposing the server to a network.
+Syntaxis has two ways to run:
+
+- **Try it now:** [Open Syntaxis Browser](https://syntaxis.kataware.dev) or read
+  the [browser walkthrough](../apps/browser/README.md#try-it). It runs without a
+  server and can save to browser storage or a local folder in supported browsers.
+  Editing needs no account or API key; the Linux terminal and AI need a browser
+  with JSPI and cross-origin isolation.
+- **Self-host:** Follow this guide to run Syntaxis on Linux with Docker Compose.
+  The server works with projects mounted into its Linux runtime and is intended
+  for one trusted user. Read the [security model](security.md) before exposing it
+  to a network.
 
 ## Requirements
 
@@ -11,8 +19,8 @@ Read the [security model](security.md) before exposing the server to a network.
 - A host user with read/write access to your projects and the directory where
   you will keep the container's persistent home
 
-The examples use `code.example.com`, `/home/dev/Projects`, and UID/GID `1000`. Replace them with your
-own values.
+The examples use `code.example.com`, `/home/dev/Projects`, and UID/GID `1000`.
+Replace them with your own values.
 
 ## 1. Download the deployment files
 
@@ -33,7 +41,8 @@ docker run --rm -it \
   hash-password
 ```
 
-The command prints an Argon2id hash beginning with `$argon2id$`. It does not print the password.
+The command prints an Argon2id hash beginning with `$argon2id$`. It does not
+print the password.
 
 ## 3. Configure the deployment
 
@@ -50,7 +59,8 @@ SYNTAXIS_PORT=8080
 DATA=./data
 ```
 
-Keep the hash in single quotes so its `$` characters remain literal. Do not commit `.env`.
+Keep the hash in single quotes so its `$` characters remain literal. Do not
+commit `.env`.
 
 Run this as the host user whose UID and GID you set in `.env`. Use `id -u` and
 `id -g` to find those IDs.
@@ -85,8 +95,8 @@ curl --fail http://127.0.0.1:8080/health
 
 ## 5. Add HTTPS
 
-Keep Syntaxis bound to loopback and route your public hostname through an HTTPS reverse proxy. A
-minimal host-installed Caddy configuration is:
+Keep Syntaxis bound to loopback and route your public hostname through an HTTPS
+reverse proxy. A minimal host-installed Caddy configuration is:
 
 ```caddyfile
 code.example.com {
@@ -94,35 +104,37 @@ code.example.com {
 }
 ```
 
-The proxy must support WebSockets. Do not expose the production service as plain HTTP; its login
-cookie is intended for HTTPS.
+The proxy must support WebSockets. Do not expose the production service as plain
+HTTP; its login cookie is intended for HTTPS.
 
-See [Deployment](deployment.md) for containerized Caddy and public preview configuration.
+See [Deployment](deployment.md) for containerized Caddy and public preview setup.
 
 ## 6. Open a project
 
-Visit `https://code.example.com`, sign in, and choose:
+Visit `https://code.example.com`, sign in, then choose:
 
 - **Open Workspace** to register an existing directory below `/Projects`.
 - **Open Git URL** to clone a repository.
 - **New Project** to run a scaffold command in a terminal.
 
-Registering a folder does not copy it. Removing a workspace keeps its files unless you explicitly
-choose to delete them.
+Registering a folder does not copy it. Removing a workspace keeps its files
+unless you explicitly choose to delete them.
 
-For projects without a Mise configuration, **Bootstrap** can infer and install a toolchain and
-language servers. Review the proposal before installing anything.
+For projects without a Mise configuration, **Bootstrap** can infer and install
+a toolchain and language servers. Review the proposal before installing tools.
 
-## Authenticate Pi
+## Optional AI setup
 
-Pi is included in the image. To use the AI section:
+Pi is included in the image. Open **AI → Settings → Provider accounts** in a
+workspace and choose a provider. You can also sign in from the container:
 
 ```bash
 docker exec -it syntaxis pi
 ```
 
-Complete Pi's `/login` flow or configure a supported provider. Pi data is stored in the persistent
-container home. See [Pi integration](pi-management.md).
+In Pi, use `/login` to sign in to a provider, or configure credentials directly.
+Pi sessions and credentials are stored in the persistent container home. See
+[Pi integration](pi-management.md).
 
 ## Enable application previews
 
@@ -139,10 +151,12 @@ docker compose -f docker-compose.prod.yml pull
 docker compose -f docker-compose.prod.yml up -d
 ```
 
-Pin `SYNTAXIS_IMAGE` to a version tag instead of `latest` when repeatable deployments matter.
+Pin `SYNTAXIS_IMAGE` to a version tag instead of `latest` for repeatable deployments.
 
 ## Next steps
 
 - [Features and limitations](features.md)
+- [Syntaxis Browser](../apps/browser/README.md)
+- [Runtime comparison](runtimes.md)
 - [Deployment](deployment.md)
 - [Security model](security.md)

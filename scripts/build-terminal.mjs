@@ -8,8 +8,8 @@ import { fileURLToPath } from "node:url";
 const scriptPath = fileURLToPath(import.meta.url);
 const __dirname = dirname(scriptPath);
 const root = resolve(__dirname, "..");
-const sourceDir = resolve(root, "crates/runtime-remote/bridge-src/terminal");
-const outputDir = resolve(root, "crates/runtime-remote/assets");
+const sourceDir = resolve(root, "crates/runtime-web/bridge-src/terminal");
+const outputDir = resolve(root, "crates/runtime-web/assets");
 const bridgeSource = resolve(sourceDir, "bridge-source.js");
 const sourceLinks = resolve(sourceDir, "source-links.js");
 const bundleDest = resolve(outputDir, "terminal.bundle.js");
@@ -36,6 +36,7 @@ const cacheKey = createHash("sha256")
   .update(readFileSync(scriptPath))
   .update(bridgeCode)
   .update(readFileSync(sourceLinks))
+  .update(readFileSync(resolve(sourceDir, "session.js")))
   .update(css)
   .update(JSON.stringify(versions))
   .digest("hex");

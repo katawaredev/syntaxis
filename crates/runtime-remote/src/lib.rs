@@ -17,20 +17,19 @@ mod lsp;
 mod notifications;
 mod preview;
 mod remote;
-mod renderer;
 mod terminal;
 mod workspace;
 
 use syntaxis_app_shell::AppServices;
 
-pub use browser::{BrowserClipboard, BrowserTerminalSession, ClientImagePreview};
+pub use browser::BrowserTerminalSession;
 #[cfg(any(feature = "host", test))]
 pub use files::{HostFilesSession, HostWorkspaceSearch, host_workspace_registry};
 pub use preview::{RemotePreviewAdapter, RemotePreviewTransport};
 pub use remote::{
     RemoteFilesTransport, RemoteWorkspaceFiles, app_error_from_workspace, remote_files_ports,
 };
-pub use renderer::DioxusTerminalRenderer;
+pub use syntaxis_runtime_web::{BrowserClipboard, ClientImagePreview, DioxusTerminalRenderer};
 pub use terminal::{RemoteTerminalCommands, RemoteTerminalCommandsTransport};
 
 pub fn services() -> AppServices {

@@ -17,10 +17,15 @@ folder in a browser that supports the File System Access picker.
    `python3 -c 'print(6 * 7)'` to install and run Python from the app's bundled packages.
 
 The Linux terminal needs a browser with JSPI support and a cross-origin-isolated
-page. Use a current Chromium build for the terminal walkthrough. In Files, open
-an HTML file and select **Show HTML preview** to render the current buffer in a
-sandbox. Configure an [isolated preview origin](#linux-server-preview) to connect
-Preview to an HTTP server running in the browser's Linux guest.
+page. Use a current Chromium build for the terminal walkthrough. The HTML preview
+in Files works without Linux and blocks scripts and network requests. To run
+a web app, use [Preview with a guest HTTP server](#linux-server-preview).
+
+**Keep a copy of your work.** Private projects belong to this browser profile
+and site. Clearing site data removes them. Push to a Git remote for history, or
+choose **Recent projects → Download ZIP** for a snapshot of saved files. ZIP
+exports skip `.git` and `node_modules` and allow up to 8 MiB per file and 32 MiB
+in total. A folder you picked on your device survives clearing site data.
 
 Compare the apps in the [runtime guide](../../docs/runtimes.md), or read about
 [Linux execution](../../docs/browser-unkernel.md) and [Browser AI](../../docs/browser-ai.md).
@@ -29,11 +34,8 @@ Compare the apps in the [runtime guide](../../docs/runtimes.md), or read about
 
 - **Files.** Search and edit multiple files with separate unsaved buffers.
   The explorer hides generated folders by default. Upload individual files, or
-  create a project from a ZIP archive with **New Project** or **Open Workspace**.
-  **Download ZIP** in a project's menu under **Recent projects** saves a copy
-  without `.git` or `node_modules`. Browsers can clear private storage, so keep
-  a pushed remote or a ZIP. Selected folder handles can be restored when the
-  browser grants access.
+  import a ZIP with **Open Workspace → Choose ZIP archive**. If a device
+  folder needs permission again, choose **Reconnect folder**.
 - **Git.** The toolbar uses isomorphic-git on ordinary `.git` metadata. It supports
   diffs, staging, commits, history, branches, checkout, and HTTPS remotes.
   Pull only fast-forwards; untracked files stay unless an incoming file would
@@ -71,7 +73,7 @@ demo. A custom relay in **Settings → Wisp relay** still takes precedence.
 ## Build static files
 
 ```sh
-just build-assets
+just build-browser-assets
 dx build --package syntaxis-browser --platform web --release --locked --debug-symbols false
 ```
 

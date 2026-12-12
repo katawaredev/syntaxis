@@ -12,7 +12,9 @@ container installations keep their installed version until explicitly updated.
 
 ## Setup
 
-Pi is included in the supplied container. Authenticate it once:
+Pi is included in the supplied container. Open **AI → Settings → Provider accounts**
+to connect a provider. All projects running under the same server account share
+that account’s Pi credentials. To sign in from the command line instead, run
 
 ```bash
 docker exec -it syntaxis pi

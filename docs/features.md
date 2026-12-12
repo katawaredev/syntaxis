@@ -1,8 +1,9 @@
 # Features and limitations
 
 This page describes the self-hosted server app, a single-user workspace for
-projects on a trusted server. Compare it with the standalone app in the
-[runtime guide](runtimes.md).
+projects on a trusted server. To try Syntaxis without a server, start with the
+[browser walkthrough](../apps/browser/README.md#try-it). Compare the two apps in
+the [runtime guide](runtimes.md).
 
 ## Projects
 
@@ -45,8 +46,9 @@ toggle.
 
 ### Code intelligence
 
-Code intelligence starts only while enabled for a supported document. Syntaxis runs at most one
-primary language server and one project-specific supplementary server for the active file.
+In the server app, code intelligence starts only while enabled for a supported
+document. Syntaxis runs at most one primary language server and one
+project-specific supplementary server for the active file.
 
 Supported project types include Rust, JavaScript, TypeScript, Python, Go, HTML, CSS/SCSS, JSON,
 YAML, TOML, shell, Terraform, PHP, Ruby, Vue, Svelte, and Astro. Tailwind can run as a supplementary
@@ -130,8 +132,8 @@ Select **Show HTML source** to return to editing.
 
 ## Pi integration
 
-The AI module is a client for an installed [Pi coding agent](https://pi.dev/). Each active chat uses a
-real `pi --mode rpc` process, and saved chats remain Pi sessions.
+The server app's AI module is a client for an installed [Pi coding agent](https://pi.dev/).
+Each active chat uses a real `pi --mode rpc` process, and saved chats remain Pi sessions.
 
 The interface supports multiple chats, streaming tool activity, attachments, message editing,
 steering, follow-ups, and selected Pi resource management. Working chats continue when you navigate
@@ -144,8 +146,8 @@ Favourite models and each model's last reasoning effort are stored globally on t
 so they follow the user between devices. Models removed from the current Pi catalog are pruned from
 those preferences automatically.
 
-Syntaxis does not provide model access. See
-[Pi integration](pi-management.md).
+Syntaxis does not provide model access. See [Pi integration](pi-management.md).
+The standalone browser app runs Pi in its Linux guest; see [Browser AI](browser-ai.md).
 
 ## Storage and cleanup
 

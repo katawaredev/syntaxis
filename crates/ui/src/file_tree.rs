@@ -43,10 +43,9 @@ pub fn FileTree(
                 for node in nodes {
                     FileTreeRow {
                         key: "{node.entry.path.as_str()}",
-                        change: changes.get(node.entry.path.as_str())
-                                                                                                                                                                                                                                                                                                                                                        .copied(),
+                        change: changes.get(node.entry.path.as_str()).copied(),
+                        selected: selected_path.as_deref() == Some(node.entry.path.as_str()),
                         node,
-                        selected_path: selected_path.clone(),
                         lock_directories_open,
                         on_select,
                         on_open,
@@ -60,7 +59,7 @@ pub fn FileTree(
 #[component]
 fn FileTreeRow(
     node: ExplorerNode,
-    selected_path: Option<String>,
+    selected: bool,
     change: Option<GitChangeKind>,
     lock_directories_open: bool,
     on_select: EventHandler<FileEntry>,
@@ -69,7 +68,6 @@ fn FileTreeRow(
 ) -> Element {
     let entry = node.entry;
     let path = entry.path.as_str().to_owned();
-    let selected = selected_path.as_deref() == Some(path.as_str());
     let padding = 6 + node.depth * 14;
     let is_directory = entry.kind == EntryKind::Directory;
     let ignored = node.ignored;
@@ -102,11 +100,10 @@ fn FileTreeRow(
                 }
             }
             FileIcon {
-                path: path.clone(),
+                path,
                 directory: is_directory,
                 symlink: entry.kind == EntryKind::Symlink,
-                expanded: node
-                                                                                                                                                                                                                                        .expanded,
+                expanded: node.expanded,
                 size: 15,
             }
             span { class: "min-w-0 flex-1 truncate", "{entry.name}" }

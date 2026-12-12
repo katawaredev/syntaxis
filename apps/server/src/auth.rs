@@ -506,8 +506,8 @@ pub(crate) fn print_password_hash() -> Result<(), String> {
 }
 
 fn login_html(error: Option<&str>) -> String {
-    let login_favicon = crate::app::FAVICON.to_string();
-    let login_font = crate::app::GEIST_FONT.to_string();
+    let login_favicon = syntaxis_app_shell::FAVICON.to_string();
+    let login_font = syntaxis_app_shell::GEIST_FONT.to_string();
     let error = error.map_or_else(String::new, |message| {
         format!("<p class=\"error\" role=\"alert\">{message}</p>")
     });

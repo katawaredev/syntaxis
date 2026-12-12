@@ -20,6 +20,7 @@ members = [
   "crates/notifications-host",
   "crates/runtime-browser",
   "crates/runtime-remote",
+  "crates/runtime-web",
   "crates/terminal",
   "crates/terminal-browser",
   "crates/terminal-host",

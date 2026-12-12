@@ -90,20 +90,18 @@ impl ExplorerTree {
         for entry in entries {
             let path = entry.path.as_str();
             let is_directory = entry.kind == EntryKind::Directory;
-            let ignored = is_ignored(path, options.ignored_paths);
+            let ignored = path_is_ignored(path, options.ignored_paths);
             if path == ".git" || path.starts_with(".git/") || (ignored && !options.show_ignored) {
                 continue;
             }
-            let path_matches =
-                options.search.is_empty() || path.to_ascii_lowercase().contains(options.search);
-            let git_matches = options.git_paths.is_none_or(|paths| {
-                paths.contains(path)
-                    || (is_directory
-                        && paths
-                            .iter()
-                            .any(|changed| changed.starts_with(&format!("{path}/"))))
-            });
-            if path_matches && git_matches {
+            if let Some(paths) = options.git_paths
+                && !paths.contains(path)
+                && !(is_directory && has_changed_descendant(paths, path))
+            {
+                // No descendant can pass the Git filter, even in expand-all mode.
+                continue;
+            }
+            if options.search.is_empty() || path.to_ascii_lowercase().contains(options.search) {
                 result.push(ExplorerNode {
                     entry: entry.clone(),
                     depth,
@@ -122,13 +120,36 @@ impl ExplorerTree {
     }
 }
 
-fn is_ignored(path: &str, ignored_paths: &BTreeSet<String>) -> bool {
-    ignored_paths.iter().any(|ignored| {
-        path == ignored
-            || path
-                .strip_prefix(ignored)
-                .is_some_and(|rest| rest.starts_with('/'))
-    })
+fn has_changed_descendant(paths: &BTreeSet<String>, directory: &str) -> bool {
+    // Descendants are contiguous in lexical order. Include the slash so that
+    // "src-old" cannot hide or be mistaken for a match under "src".
+    let prefix = format!("{directory}/");
+    paths
+        .range::<str, _>((
+            std::ops::Bound::Included(prefix.as_str()),
+            std::ops::Bound::Unbounded,
+        ))
+        .next()
+        .is_some_and(|candidate| candidate.starts_with(&prefix))
+}
+
+/// Check only the path and its ancestors, without allocating parent strings.
+pub fn path_is_ignored<T>(mut path: &str, ignored: &BTreeSet<T>) -> bool
+where
+    T: std::borrow::Borrow<str> + Ord,
+{
+    if ignored.is_empty() {
+        return false;
+    }
+    loop {
+        if ignored.contains(path) {
+            return true;
+        }
+        let Some((parent, _)) = path.rsplit_once('/') else {
+            return false;
+        };
+        path = parent;
+    }
 }
 
 #[cfg(test)]
@@ -168,6 +189,49 @@ mod tests {
             2
         );
         assert_eq!(tree.flattened("", None, &BTreeSet::new(), false).len(), 1);
+    }
+
+    #[test]
+    fn changed_only_keeps_ancestors_and_respects_directory_boundaries() {
+        let mut tree = ExplorerTree::default();
+        tree.replace_directory(
+            "",
+            vec![
+                entry("lib", EntryKind::Directory),
+                entry("src", EntryKind::Directory),
+                entry("src-old", EntryKind::Directory),
+            ],
+        );
+        tree.replace_directory(
+            "src",
+            vec![
+                entry("src/code.rs", EntryKind::File),
+                entry("src/clean.rs", EntryKind::File),
+            ],
+        );
+        let changed = BTreeSet::from([
+            "lib-extra/file".to_owned(),
+            "src-old.txt".to_owned(),
+            "src/code.rs".to_owned(),
+        ]);
+        let nodes =
+            tree.flattened_with_expansion("", Some(&changed), &BTreeSet::new(), false, true);
+        assert_eq!(
+            nodes
+                .iter()
+                .map(|node| node.entry.path.as_str())
+                .collect::<Vec<_>>(),
+            ["src", "src/code.rs"]
+        );
+    }
+
+    #[test]
+    fn ignored_paths_match_whole_components_at_any_depth() {
+        let ignored = BTreeSet::from(["build/cache", "out"]);
+        assert!(path_is_ignored("build/cache/a/b", &ignored));
+        assert!(path_is_ignored("out", &ignored));
+        assert!(!path_is_ignored("build/cached/a", &ignored));
+        assert!(!path_is_ignored("src/out", &ignored));
     }
 
     #[test]

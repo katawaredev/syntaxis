@@ -15,13 +15,13 @@ Both use the same touch-friendly interface.
 
 [**Try Syntaxis in your browser**](https://syntaxis.kataware.dev) — No installation, account, or API key required for editing.
 
-The browser terminal runs Alpine Linux in WebAssembly, not a remote shell. The first launch downloads its Linux environment. Node.js and Python are installed on demand.
+The first terminal session downloads Alpine Linux and runs it in WebAssembly. Node.js and Python install on demand. For a quick first project, try the [browser walkthrough](apps/browser/README.md#try-it).
 
-[Browser walkthrough](apps/browser/README.md#try-it)
+Private projects live in this browser profile. Push to Git or use **Download ZIP** before clearing site data.
 
 [**Self-host on Linux**](docs/getting-started.md) — Run Syntaxis using Docker Compose, mount your projects, and access them over HTTPS.
 
-Container image: [`ghcr.io/katawaredev/syntaxis`](http://ghcr.io/katawaredev/syntaxis)
+Container image: `ghcr.io/katawaredev/syntaxis`
 
 ## Screenshots
 
@@ -77,7 +77,7 @@ See [browser limitations](apps/browser/README.md), [self-hosted features](docs/f
 | **Getting started** | [Self-hosting](docs/getting-started.md) · [Browser app](apps/browser/README.md)                                 |
 | **How it works**    | [Architecture](docs/architecture.md) · [Runtimes](docs/runtimes.md) · [Browser Linux](docs/browser-unkernel.md) |
 | **Configuration**   | [Deployment](docs/deployment.md) · [Pi](docs/pi-management.md) · [Security](docs/security.md)                   |
-| **Development**     | [Contributing](docs/development.md) · [Testing](docs/testing.md) · [Pi maintenance](docs/pi-maintenance.md)     |
+| **Development**     | [Contributing](CONTRIBUTING.md) · [Setup](docs/development.md#setup) · [Testing](docs/testing.md) · [Pi maintenance](docs/pi-maintenance.md)     |
 | **Experimental**    | [Android / Termux](apps/Android/README.md)                                                                      |
 
 [Changelog](CHANGELOG.md) · [MIT License](LICENSE)

@@ -253,7 +253,7 @@ installer, and checksums after the workflow finishes.
 Projects live in Termux `~/Projects`; registry/state is in
 `~/.local/state/syntaxis`, authentication in `~/.config/syntaxis`. Pi uses its
 normal Termux-local credentials and sessions. These remain separate from remote
-servers and browser-only in-memory AI state. Removing Termux removes its private
+servers and the standalone browser app’s per-project Linux disks. Removing Termux removes its private
 data unless backed up. The APK stores a local pairing token and connection
 preferences in private app storage, with Android backup disabled.
 

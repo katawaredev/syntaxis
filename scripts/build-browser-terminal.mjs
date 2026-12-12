@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,11 +47,6 @@ const cacheKey = createHash("sha256")
 
 await buildUnkernelAssets(root);
 execFileSync(process.execPath, [resolve(root, "scripts/build-terminal.mjs")], { stdio: "inherit" });
-cpSync(
-  resolve(root, "crates/runtime-remote/assets/terminal.bundle.js"),
-  resolve(outputDir, "browser-xterm.bundle.js"),
-);
-
 if (
   existsSync(destination) &&
   existsSync(stamp) &&

@@ -15,7 +15,7 @@
     "generate:pi-settings": "bun scripts/generate-pi-settings.mjs",
     "lint:web": "oxlint --deny-warnings .",
     "lint:web:fix": "oxlint --fix --deny-warnings .",
-    "test:terminal": "bun test crates/runtime-remote/bridge-src/terminal/source-links.test.js",
+    "test:terminal": "bun test crates/runtime-web/bridge-src/terminal",
     "lighthouse": "rm -rf target/dx/syntaxis-server/release/web/public && dx build --package syntaxis-server --platform web --release --locked --debug-symbols false && lhci autorun",
     "lighthouse:open": "lhci open",
     "autoresearch:benchmark": "bun autoresearch/benchmark.mjs",

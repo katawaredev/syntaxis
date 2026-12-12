@@ -63,7 +63,12 @@ reject_matches \
 reject_matches \
     'composition build scripts may not stage assets owned by shared features or runtime adapters' \
     '(ai-chat\.js|"(ai|files|git|preview|terminal)/)' \
-    apps/server/build.rs apps/browser/build.rs
+    apps/server/build.rs apps/browser/build.rs apps/tailwind.rs
+
+reject_matches \
+    'shared client adapters may not depend on either product or its host services' \
+    '(syntaxis[_-]runtime[_-](browser|remote)|syntaxis[_-][a-z_-]+[_-]host|dioxus::fullstack|ServerFnError)' \
+    crates/runtime-web/src crates/runtime-web/Cargo.toml
 
 legacy_feature_assets=$(rg --files assets 2>/dev/null \
     | rg '^assets/(ai($|[-/])|code-editor/|files/|git/|(guest|browser)-(archive|git|terminal)/|preview/|terminal/)' \
@@ -92,7 +97,7 @@ reject_matches \
 reject_matches \
     'runtime adapters contain infrastructure only, never feature RSX' \
     'rsx!' \
-    crates/runtime-remote/src crates/runtime-browser/src
+    crates/runtime-remote/src crates/runtime-browser/src crates/runtime-web/src
 
 reject_matches \
     'the browser composition package may not define parallel feature components' \

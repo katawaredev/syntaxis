@@ -7,16 +7,22 @@ mount the same UI; capabilities supplied by their adapters determine what works.
 
 | Location | Owns |
 | --- | --- |
-| `apps/server` | Server composition, authentication startup, document assets |
-| `apps/browser` | Static browser composition and document assets |
+| `apps/server` | Server composition, authentication startup, Android WebSocket compatibility |
+| `apps/browser` | Static browser composition and development relay metadata |
 | `apps/Android` | WebView connection/pairing shell for the server app |
-| `crates/app-shell` | Shared routes, Home, workspace chrome, service composition |
+| `crates/app-shell` | Document head and assets, shared routes, Home, workspace chrome, service composition |
 | `crates/module-*` | Feature UI, controllers, normalized models, and ports |
 | `crates/ui` | Visual components without feature state or runtime dependencies |
+| `crates/runtime-web` | Common client adapters for xterm, clipboard, image previews and unload warnings |
 | `crates/runtime-remote` | Client transports, Dioxus server functions, host-service selection |
 | `crates/runtime-browser` | Browser adapters, bridge DTOs, generated bridge loading |
 | Domain crates (`workspace`, `editor`, `git`, `agent`, `terminal`) | Shared contracts and state |
 | `*-host` / `*-browser` crates | Platform implementations of domain contracts |
+
+Both products mount `AppHead` and `SyntaxisApp`. Each entry point supplies its
+generated stylesheet and installs its own service graph with `use_app_services`.
+The two adapters use the same xterm bundle and event mapping. A terminal session
+still talks to either the server PTY or the browser guest through its own transport.
 
 Remote adapters have both a WASM client half and feature-gated server handlers.
 Native filesystem, processes, Git, LSP and Pi operations belong in host crates.

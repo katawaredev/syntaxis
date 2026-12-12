@@ -3,8 +3,7 @@ use syntaxis_app_contracts::{
     AppError, AppErrorCode, ChangeOrigin, ErrorSource, RetryAdvice, WorkspaceEventBus,
 };
 use syntaxis_module_files::{
-    FilesClipboardPort, FilesSessionPort, FilesystemWorkspaceSearch, ImagePreviewPort, ImageSource,
-    ImageSourceCleanup, SearchLimits, WorkspaceSearchPort,
+    FilesSessionPort, FilesystemWorkspaceSearch, SearchLimits, WorkspaceSearchPort,
 };
 use syntaxis_workspace::{
     BinaryFile, ChangeKind, FileEntry, FileSession, FileVersion, RelativePath, TextFile,
@@ -223,61 +222,6 @@ impl FilesSessionPort for BrowserFilesSession {
         browser_storage()?
             .set_item(&session_key(workspace_id), &serialized)
             .map_err(|_error| storage_error("Could not save the browser file session."))
-    }
-}
-
-/// Browser Clipboard API adapter used by shared Files actions.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct BrowserFilesClipboard;
-
-#[async_trait(?Send)]
-impl FilesClipboardPort for BrowserFilesClipboard {
-    async fn copy_text(&self, text: &str) -> Result<(), AppError> {
-        let window = web_sys::window()
-            .ok_or_else(|| storage_error("A browser window is required for clipboard access."))?;
-        wasm_bindgen_futures::JsFuture::from(window.navigator().clipboard().write_text(text))
-            .await
-            .map(|_| ())
-            .map_err(|error| {
-                storage_error(
-                    &error
-                        .as_string()
-                        .unwrap_or_else(|| "The browser rejected clipboard access.".to_owned()),
-                )
-            })
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub struct BrowserImagePreview;
-
-impl ImagePreviewPort for BrowserImagePreview {
-    fn create(&self, mime: &str, content: Vec<u8>) -> Result<ImageSource, AppError> {
-        use js_sys::{Array, Uint8Array};
-        use syntaxis_app_contracts::PortHandle;
-        use web_sys::{Blob, BlobPropertyBag, Url};
-
-        let parts = Array::new();
-        parts.push(&Uint8Array::from(content.as_slice()));
-        let options = BlobPropertyBag::new();
-        options.set_type(mime);
-        let blob = Blob::new_with_u8_array_sequence_and_options(&parts, &options)
-            .map_err(|_| storage_error("Could not create an image preview blob."))?;
-        let url = Url::create_object_url_with_blob(&blob)
-            .map_err(|_| storage_error("Could not create an image preview URL."))?;
-        Ok(ImageSource::new(
-            url,
-            Some(PortHandle::new(BrowserImageCleanup)),
-        ))
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-struct BrowserImageCleanup;
-
-impl ImageSourceCleanup for BrowserImageCleanup {
-    fn release(&self, url: &str) {
-        let _ = web_sys::Url::revoke_object_url(url);
     }
 }
 
