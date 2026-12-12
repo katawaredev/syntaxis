@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.16.0](https://github.com/katawaredev/syntaxis/compare/v0.15.0...v0.16.0) (2026-12-12)
+
+
+### Features
+
+* **browser:** allow more git providers in wisp ([115b9ae](https://github.com/katawaredev/syntaxis/commit/115b9ae15bbeaee8f8492484ddfe3461cb45241f))
+* **browser:** auto update demo wisp config on Render ([91af57c](https://github.com/katawaredev/syntaxis/commit/91af57c1fc23b7527df89a7fe7ab4ad24743b819))
+* **browser:** polish ([eda3001](https://github.com/katawaredev/syntaxis/commit/eda3001941158ef050810a376406e7fc91591aff))
+
+
+### Bug Fixes
+
+* **browser:** add help command ([6a18cda](https://github.com/katawaredev/syntaxis/commit/6a18cda4c9e3f47c3be3518cb62b8c6d72fa6329))
+* **browser:** mobile safari deficiencies ([672c569](https://github.com/katawaredev/syntaxis/commit/672c569630c6ef63bb5cc96365564bb5216838b7))
+* **browser:** polish round ([8324f01](https://github.com/katawaredev/syntaxis/commit/8324f01b28ea7244d6aadc3eb10bd9bb44521184))
+* **browser:** safari bugs ([38f96c9](https://github.com/katawaredev/syntaxis/commit/38f96c90a2e3196cd7862f196093be042a1a46c6))
+* **browser:** safari indexdb fs handle workaround ([a52bf35](https://github.com/katawaredev/syntaxis/commit/a52bf3574dd24d03e377f1b1d150b91176aa5ac2))
+* **browser:** ui inconsistencies ([a572302](https://github.com/katawaredev/syntaxis/commit/a572302934e3ed3942dc9137fe42f9d05704ed7f))
+* cleanup ([2c1bc2a](https://github.com/katawaredev/syntaxis/commit/2c1bc2a8c7881adb8bd748ea4d3f5a1e5b449241))
+
 ## [0.15.0](https://github.com/katawaredev/syntaxis/compare/v0.14.0...v0.15.0) (2026-12-03)
 
 
