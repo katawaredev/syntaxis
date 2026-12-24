@@ -239,7 +239,11 @@ impl AiConversationPort for DioxusAi {
         let socket = submit_prompt(workspace, conversation_id, prompt).await?;
         // The host broadcasts ItemAdded before Pi assigns an entry ID. A local
         // echo would have a different ID and render a second copy of this prompt.
-        Ok(Box::new(RemoteAiEventStream::new(socket, workspace, conversation_id)))
+        Ok(Box::new(RemoteAiEventStream::new(
+            socket,
+            workspace,
+            conversation_id,
+        )))
     }
 
     async fn deliver(
@@ -344,7 +348,11 @@ impl AiConversationPort for DioxusAi {
             })
             .await
             .map_err(socket_error)?;
-        Ok(Box::new(RemoteAiEventStream::new(socket, workspace, conversation_id)))
+        Ok(Box::new(RemoteAiEventStream::new(
+            socket,
+            workspace,
+            conversation_id,
+        )))
     }
 
     async fn cancel(
@@ -635,7 +643,10 @@ async fn submit_prompt(
     validate_prompt(&prompt)?;
     let (socket, _) = open_watch(workspace, id).await?;
     let text = match prompt.active_file_reference {
-        Some(reference) => format!("Active editor reference: {reference}\n\nRequest: {}", prompt.text),
+        Some(reference) => format!(
+            "Active editor reference: {reference}\n\nRequest: {}",
+            prompt.text
+        ),
         None => prompt.text,
     };
     let action = ClientMessage::Prompt {
@@ -645,17 +656,24 @@ async fn submit_prompt(
             AiPromptDelivery::Steer => PromptDelivery::Steer,
             AiPromptDelivery::FollowUp => PromptDelivery::FollowUp,
         },
-        images: prompt.images.into_iter().map(|image| ImageAttachment {
-            name: image.name,
-            mime_type: image.mime_type,
-            size: image.size,
-            data: image.data,
-        }).collect(),
+        images: prompt
+            .images
+            .into_iter()
+            .map(|image| ImageAttachment {
+                name: image.name,
+                mime_type: image.mime_type,
+                size: image.size,
+                data: image.data,
+            })
+            .collect(),
     };
-    socket.send(ClientMessage::SessionAction {
-        session_id: id.to_owned(),
-        action: Box::new(action),
-    }).await.map_err(socket_error)?;
+    socket
+        .send(ClientMessage::SessionAction {
+            session_id: id.to_owned(),
+            action: Box::new(action),
+        })
+        .await
+        .map_err(socket_error)?;
     Ok(socket)
 }
 
@@ -672,16 +690,27 @@ async fn within<T>(
     seconds: u64,
     operation: impl Future<Output = Result<T, AppError>>,
 ) -> Result<T, AppError> {
-    before_deadline(seconds, operation).await.ok_or_else(|| socket_error("AI connection timed out"))?
+    before_deadline(seconds, operation)
+        .await
+        .ok_or_else(|| socket_error("AI connection timed out"))?
 }
 
-async fn open_watch(workspace: &WorkspaceRecord, id: &str) -> Result<(AgentSocket, AgentSnapshot), AppError> {
+async fn open_watch(
+    workspace: &WorkspaceRecord,
+    id: &str,
+) -> Result<(AgentSocket, AgentSnapshot), AppError> {
     within(15, async {
         let socket = connect(workspace).await?;
-        socket.send(ClientMessage::SelectSession { session_id: id.to_owned() }).await.map_err(socket_error)?;
+        socket
+            .send(ClientMessage::SelectSession {
+                session_id: id.to_owned(),
+            })
+            .await
+            .map_err(socket_error)?;
         let snapshot = wait_for_snapshot(&socket, id).await?;
         Ok((socket, snapshot))
-    }).await
+    })
+    .await
 }
 
 async fn receive_live(socket: &AgentSocket) -> Result<ServerMessage, AppError> {
@@ -693,9 +722,13 @@ async fn receive_live(socket: &AgentSocket) -> Result<ServerMessage, AppError> {
     }
     within(10, async {
         let nonce = NEXT_ACTION_NONCE.fetch_add(1, Ordering::Relaxed);
-        socket.send(ClientMessage::Ping { nonce }).await.map_err(socket_error)?;
+        socket
+            .send(ClientMessage::Ping { nonce })
+            .await
+            .map_err(socket_error)?;
         receive().await
-    }).await
+    })
+    .await
 }
 
 struct RemoteAiEventStream {
@@ -755,7 +788,10 @@ impl RemoteAiEventStream {
 fn active_assistant(conversation: &AiConversation) -> Option<&AiMessage> {
     conversation.messages.last().filter(|message| {
         message.role == AiRole::Assistant
-            && matches!(message.status, AiMessageStatus::Streaming | AiMessageStatus::Running)
+            && matches!(
+                message.status,
+                AiMessageStatus::Streaming | AiMessageStatus::Running
+            )
     })
 }
 
@@ -771,14 +807,20 @@ impl AiEventStream for RemoteAiEventStream {
         loop {
             let message = match receive_live(&self.socket).await {
                 Ok(ServerMessage::Pong { .. }) => continue,
-                Ok(ServerMessage::SelectedSession { session_id, snapshot }) if session_id == self.conversation_id => {
+                Ok(ServerMessage::SelectedSession {
+                    session_id,
+                    snapshot,
+                }) if session_id == self.conversation_id => {
                     // The server sends a fresh baseline after broadcast lag.
                     return Ok(Some(self.restore(snapshot)));
                 }
                 Ok(message) => unwrap_session_event(message, &self.conversation_id),
                 Err(problem) => return self.recover(problem).await,
             };
-            if matches!(message, ServerMessage::SessionEvent { .. } | ServerMessage::Sessions { .. }) {
+            if matches!(
+                message,
+                ServerMessage::SessionEvent { .. } | ServerMessage::Sessions { .. }
+            ) {
                 continue;
             }
             self.reconnects = 0;
@@ -812,7 +854,10 @@ impl AiEventStream for RemoteAiEventStream {
                                 truncated,
                                 ..AiMessage::default()
                             };
-                            if matches!(status, ItemStatus::Complete | ItemStatus::Stopped | ItemStatus::Failed) {
+                            if matches!(
+                                status,
+                                ItemStatus::Complete | ItemStatus::Stopped | ItemStatus::Failed
+                            ) {
                                 self.assistant = None;
                                 return Ok(Some(AiEvent::AssistantCompleted(assistant)));
                             }
@@ -869,7 +914,11 @@ impl AiEventStream for RemoteAiEventStream {
                     text,
                     thinking,
                 } => {
-                    if self.assistant.as_ref().is_some_and(|message| message.id != item_id) {
+                    if self
+                        .assistant
+                        .as_ref()
+                        .is_some_and(|message| message.id != item_id)
+                    {
                         self.assistant = None;
                     }
                     let current = self.assistant.get_or_insert_with(|| AiMessage {

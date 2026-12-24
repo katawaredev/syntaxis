@@ -126,7 +126,11 @@ pub fn apply_event_to_conversation(conversation: &mut AiConversation, event: &Ai
             conversation.clone_from(snapshot.as_ref());
         }
         AiEvent::UserMessage(message) => {
-            if let Some(existing) = conversation.messages.iter_mut().find(|item| item.id == message.id) {
+            if let Some(existing) = conversation
+                .messages
+                .iter_mut()
+                .find(|item| item.id == message.id)
+            {
                 // Pi may attach the persistent entry ID after the live user event.
                 if existing.entry_id.is_none() {
                     existing.entry_id.clone_from(&message.entry_id);
