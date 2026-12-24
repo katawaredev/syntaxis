@@ -39,7 +39,7 @@ const MAX_CONTEXT_BYTES: usize = 128 * 1024;
 const MAX_CONVERSATION_EVENTS: usize = 10_000;
 const MAX_ASSISTANT_BYTES: usize = 1024 * 1024;
 const MAX_ACCUMULATED_EVENT_BYTES: usize = 4 * 1024 * 1024;
-static NEXT_LOCAL_MESSAGE_ID: AtomicU64 = AtomicU64::new(1);
+const RECONNECT_DELAYS_MS: [u64; 3] = [250, 1_000, 3_000];
 static NEXT_ACTION_NONCE: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -224,34 +224,10 @@ impl AiConversationPort for DioxusAi {
         workspace: &WorkspaceRecord,
         conversation_id: &str,
     ) -> Result<Box<dyn AiEventStream>, AppError> {
-        let socket = connect(workspace).await?;
-        socket
-            .send(ClientMessage::SelectSession {
-                session_id: conversation_id.to_owned(),
-            })
-            .await
-            .map_err(socket_error)?;
-        let snapshot = wait_for_snapshot(&socket, conversation_id).await?;
-        let running = matches!(
-            snapshot.status,
-            AgentStatus::Starting | AgentStatus::Working | AgentStatus::Compacting
-        );
-        let assistant = snapshot.items.iter().rev().find_map(|item| match item {
-            ChatItem::Assistant { .. } => message_from_item(item.clone()),
-            _ => None,
-        });
-        Ok(Box::new(RemoteAiEventStream {
-            socket,
-            conversation_id: conversation_id.to_owned(),
-            pending: Some(AiEvent::ConversationUpdated(Box::new(
-                conversation_from_snapshot(conversation_id.to_owned(), snapshot),
-            ))),
-            assistant,
-            received: 0,
-            accumulated_event_bytes: 0,
-            activity_bytes: HashMap::new(),
-            finished: !running,
-        }))
+        let (socket, snapshot) = open_watch(workspace, conversation_id).await?;
+        let mut stream = RemoteAiEventStream::new(socket, workspace, conversation_id);
+        stream.pending = Some(stream.restore(snapshot));
+        Ok(Box::new(stream))
     }
 
     async fn send(
@@ -260,100 +236,10 @@ impl AiConversationPort for DioxusAi {
         conversation_id: &str,
         prompt: AiPrompt,
     ) -> Result<Box<dyn AiEventStream>, AppError> {
-        if prompt.text.len() > MAX_PROMPT_BYTES {
-            return Err(AppError::new(
-                AppErrorCode::TooLarge,
-                "The prompt exceeds the 64 KiB limit.",
-                RetryAdvice::Never,
-                ErrorSource::Ai,
-            ));
-        }
-        if prompt
-            .active_file_reference
-            .as_ref()
-            .is_some_and(|reference| reference.len() > MAX_CONTEXT_BYTES)
-        {
-            return Err(AppError::new(
-                AppErrorCode::TooLarge,
-                "The editor reference exceeds the 128 KiB limit.",
-                RetryAdvice::Never,
-                ErrorSource::Ai,
-            ));
-        }
-        if prompt.images.len() > MAX_PROMPT_IMAGES
-            || prompt
-                .images
-                .iter()
-                .any(|image| image.size > MAX_IMAGE_BYTES)
-            || prompt.images.iter().map(|image| image.size).sum::<u64>() > MAX_TOTAL_IMAGE_BYTES
-        {
-            return Err(AppError::new(
-                AppErrorCode::TooLarge,
-                "Attach up to 5 images, 8 MiB each and 16 MiB total.",
-                RetryAdvice::Never,
-                ErrorSource::Ai,
-            ));
-        }
-        let socket = connect(workspace).await?;
-        socket
-            .send(ClientMessage::SelectSession {
-                session_id: conversation_id.to_owned(),
-            })
-            .await
-            .map_err(socket_error)?;
-        wait_for_selection(&socket, conversation_id).await?;
-        let text = prompt
-            .active_file_reference
-            .map_or(prompt.text.clone(), |reference| {
-                format!(
-                    "Active editor reference: {reference}\n\nRequest: {}",
-                    prompt.text
-                )
-            });
-        socket
-            .send(ClientMessage::SessionAction {
-                session_id: conversation_id.to_owned(),
-                action: Box::new(ClientMessage::Prompt {
-                    text: text.clone(),
-                    delivery: match prompt.delivery {
-                        AiPromptDelivery::Prompt => PromptDelivery::Prompt,
-                        AiPromptDelivery::Steer => PromptDelivery::Steer,
-                        AiPromptDelivery::FollowUp => PromptDelivery::FollowUp,
-                    },
-                    images: prompt
-                        .images
-                        .iter()
-                        .map(|image| ImageAttachment {
-                            name: image.name.clone(),
-                            mime_type: image.mime_type.clone(),
-                            size: image.size,
-                            data: image.data.clone(),
-                        })
-                        .collect(),
-                }),
-            })
-            .await
-            .map_err(socket_error)?;
-        let user = AiEvent::UserMessage(AiMessage {
-            id: format!(
-                "user-{conversation_id}-{}",
-                NEXT_LOCAL_MESSAGE_ID.fetch_add(1, Ordering::Relaxed),
-            ),
-            role: AiRole::User,
-            content: prompt.text,
-            images: prompt.images,
-            ..AiMessage::default()
-        });
-        Ok(Box::new(RemoteAiEventStream {
-            socket,
-            conversation_id: conversation_id.to_owned(),
-            pending: Some(user),
-            assistant: None,
-            received: 0,
-            accumulated_event_bytes: 0,
-            activity_bytes: HashMap::new(),
-            finished: false,
-        }))
+        let socket = submit_prompt(workspace, conversation_id, prompt).await?;
+        // The host broadcasts ItemAdded before Pi assigns an entry ID. A local
+        // echo would have a different ID and render a second copy of this prompt.
+        Ok(Box::new(RemoteAiEventStream::new(socket, workspace, conversation_id)))
     }
 
     async fn deliver(
@@ -362,48 +248,8 @@ impl AiConversationPort for DioxusAi {
         conversation_id: &str,
         prompt: AiPrompt,
     ) -> Result<(), AppError> {
-        validate_prompt(&prompt)?;
-        let socket = connect(workspace).await?;
-        socket
-            .send(ClientMessage::SelectSession {
-                session_id: conversation_id.to_owned(),
-            })
-            .await
-            .map_err(socket_error)?;
-        wait_for_selection(&socket, conversation_id).await?;
-        let text = prompt
-            .active_file_reference
-            .map_or(prompt.text.clone(), |reference| {
-                format!(
-                    "Active editor reference: {reference}\n\nRequest: {}",
-                    prompt.text
-                )
-            });
-        socket
-            .send(ClientMessage::SessionAction {
-                session_id: conversation_id.to_owned(),
-                action: Box::new(ClientMessage::Prompt {
-                    text,
-                    delivery: match prompt.delivery {
-                        AiPromptDelivery::Prompt => PromptDelivery::Prompt,
-                        AiPromptDelivery::Steer => PromptDelivery::Steer,
-                        AiPromptDelivery::FollowUp => PromptDelivery::FollowUp,
-                    },
-                    images: prompt
-                        .images
-                        .into_iter()
-                        .map(|image| ImageAttachment {
-                            name: image.name,
-                            mime_type: image.mime_type,
-                            size: image.size,
-                            data: image.data,
-                        })
-                        .collect(),
-                }),
-            })
-            .await
-            .map_err(socket_error)?;
-        wait_for_action(&socket).await
+        let socket = submit_prompt(workspace, conversation_id, prompt).await?;
+        within(15, wait_for_action(&socket)).await
     }
 
     async fn respond_to_extension(
@@ -498,16 +344,7 @@ impl AiConversationPort for DioxusAi {
             })
             .await
             .map_err(socket_error)?;
-        Ok(Box::new(RemoteAiEventStream {
-            socket,
-            conversation_id: conversation_id.to_owned(),
-            pending: None,
-            assistant: None,
-            received: 0,
-            accumulated_event_bytes: 0,
-            activity_bytes: HashMap::new(),
-            finished: false,
-        }))
+        Ok(Box::new(RemoteAiEventStream::new(socket, workspace, conversation_id)))
     }
 
     async fn cancel(
@@ -790,8 +627,81 @@ async fn call_ai_client(method: &str, id: &str) -> Result<(), AppError> {
 
 type AgentSocket = dioxus::fullstack::Websocket<ClientMessage, ServerMessage, api::AgentEncoding>;
 
+async fn submit_prompt(
+    workspace: &WorkspaceRecord,
+    id: &str,
+    prompt: AiPrompt,
+) -> Result<AgentSocket, AppError> {
+    validate_prompt(&prompt)?;
+    let (socket, _) = open_watch(workspace, id).await?;
+    let text = match prompt.active_file_reference {
+        Some(reference) => format!("Active editor reference: {reference}\n\nRequest: {}", prompt.text),
+        None => prompt.text,
+    };
+    let action = ClientMessage::Prompt {
+        text,
+        delivery: match prompt.delivery {
+            AiPromptDelivery::Prompt => PromptDelivery::Prompt,
+            AiPromptDelivery::Steer => PromptDelivery::Steer,
+            AiPromptDelivery::FollowUp => PromptDelivery::FollowUp,
+        },
+        images: prompt.images.into_iter().map(|image| ImageAttachment {
+            name: image.name,
+            mime_type: image.mime_type,
+            size: image.size,
+            data: image.data,
+        }).collect(),
+    };
+    socket.send(ClientMessage::SessionAction {
+        session_id: id.to_owned(),
+        action: Box::new(action),
+    }).await.map_err(socket_error)?;
+    Ok(socket)
+}
+
+async fn before_deadline<T>(seconds: u64, operation: impl Future<Output = T>) -> Option<T> {
+    use futures::future::{Either, select};
+    let timer = dioxus_sdk_time::sleep(std::time::Duration::from_secs(seconds));
+    match select(std::pin::pin!(operation), std::pin::pin!(timer)).await {
+        Either::Left((result, _)) => Some(result),
+        Either::Right(_) => None,
+    }
+}
+
+async fn within<T>(
+    seconds: u64,
+    operation: impl Future<Output = Result<T, AppError>>,
+) -> Result<T, AppError> {
+    before_deadline(seconds, operation).await.ok_or_else(|| socket_error("AI connection timed out"))?
+}
+
+async fn open_watch(workspace: &WorkspaceRecord, id: &str) -> Result<(AgentSocket, AgentSnapshot), AppError> {
+    within(15, async {
+        let socket = connect(workspace).await?;
+        socket.send(ClientMessage::SelectSession { session_id: id.to_owned() }).await.map_err(socket_error)?;
+        let snapshot = wait_for_snapshot(&socket, id).await?;
+        Ok((socket, snapshot))
+    }).await
+}
+
+async fn receive_live(socket: &AgentSocket) -> Result<ServerMessage, AppError> {
+    let receive = || async { socket.recv().await.map_err(socket_error) };
+    // Quiet tools and extension prompts are legitimate. Probe the transport
+    // before treating silence as a lost connection.
+    if let Some(result) = before_deadline(25, receive()).await {
+        return result;
+    }
+    within(10, async {
+        let nonce = NEXT_ACTION_NONCE.fetch_add(1, Ordering::Relaxed);
+        socket.send(ClientMessage::Ping { nonce }).await.map_err(socket_error)?;
+        receive().await
+    }).await
+}
+
 struct RemoteAiEventStream {
     socket: AgentSocket,
+    workspace: WorkspaceRecord,
+    reconnects: usize,
     conversation_id: String,
     pending: Option<AiEvent>,
     assistant: Option<AiMessage>,
@@ -799,6 +709,54 @@ struct RemoteAiEventStream {
     accumulated_event_bytes: usize,
     activity_bytes: HashMap<String, usize>,
     finished: bool,
+}
+
+impl RemoteAiEventStream {
+    fn new(socket: AgentSocket, workspace: &WorkspaceRecord, conversation_id: &str) -> Self {
+        Self {
+            socket,
+            workspace: workspace.clone(),
+            conversation_id: conversation_id.to_owned(),
+            reconnects: 0,
+            pending: None,
+            assistant: None,
+            received: 0,
+            accumulated_event_bytes: 0,
+            activity_bytes: HashMap::new(),
+            finished: false,
+        }
+    }
+
+    fn restore(&mut self, snapshot: AgentSnapshot) -> AiEvent {
+        let conversation = conversation_from_snapshot(self.conversation_id.clone(), snapshot);
+        self.finished = !conversation.running;
+        self.assistant = active_assistant(&conversation).cloned();
+        AiEvent::ConversationUpdated(Box::new(conversation))
+    }
+
+    async fn recover(&mut self, mut problem: AppError) -> Result<Option<AiEvent>, AppError> {
+        // Never replay a prompt or compaction: it may already be executing.
+        while let Some(&delay) = RECONNECT_DELAYS_MS.get(self.reconnects) {
+            self.reconnects += 1;
+            dioxus_sdk_time::sleep(std::time::Duration::from_millis(delay)).await;
+            match open_watch(&self.workspace, &self.conversation_id).await {
+                Ok((socket, snapshot)) => {
+                    self.socket = socket;
+                    return Ok(Some(self.restore(snapshot)));
+                }
+                Err(error) if error.code == AppErrorCode::Offline => problem = error,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(problem)
+    }
+}
+
+fn active_assistant(conversation: &AiConversation) -> Option<&AiMessage> {
+    conversation.messages.last().filter(|message| {
+        message.role == AiRole::Assistant
+            && matches!(message.status, AiMessageStatus::Streaming | AiMessageStatus::Running)
+    })
 }
 
 #[async_trait(?Send)]
@@ -811,13 +769,25 @@ impl AiEventStream for RemoteAiEventStream {
             return Ok(None);
         }
         loop {
+            let message = match receive_live(&self.socket).await {
+                Ok(ServerMessage::Pong { .. }) => continue,
+                Ok(ServerMessage::SelectedSession { session_id, snapshot }) if session_id == self.conversation_id => {
+                    // The server sends a fresh baseline after broadcast lag.
+                    return Ok(Some(self.restore(snapshot)));
+                }
+                Ok(message) => unwrap_session_event(message, &self.conversation_id),
+                Err(problem) => return self.recover(problem).await,
+            };
+            if matches!(message, ServerMessage::SessionEvent { .. } | ServerMessage::Sessions { .. }) {
+                continue;
+            }
+            self.reconnects = 0;
             self.received = self.received.saturating_add(1);
             if self.received > MAX_CONVERSATION_EVENTS {
                 self.finished = true;
                 return Err(limit_error("The AI response exceeded the event limit."));
             }
-            let message = self.socket.recv().await.map_err(socket_error)?;
-            match unwrap_session_event(message, &self.conversation_id) {
+            match message {
                 ServerMessage::ItemAdded { item } | ServerMessage::ItemUpdated { item } => {
                     match item {
                         ChatItem::Assistant {
@@ -827,34 +797,26 @@ impl AiEventStream for RemoteAiEventStream {
                             status,
                             truncated,
                         } => {
-                            if text.len() > MAX_ASSISTANT_BYTES {
+                            if text.len().saturating_add(thinking.len()) > MAX_ASSISTANT_BYTES {
                                 self.finished = true;
                                 return Err(limit_error(
                                     "The AI response exceeds the 1 MiB limit.",
                                 ));
                             }
-                            let delta = self
-                                .assistant
-                                .as_ref()
-                                .filter(|current| current.id == id)
-                                .and_then(|current| text.strip_prefix(&current.content))
-                                .unwrap_or("")
-                                .to_owned();
-                            self.assistant = Some(AiMessage {
-                                id: id.clone(),
+                            let assistant = AiMessage {
+                                id,
                                 role: AiRole::Assistant,
                                 content: text,
                                 thinking,
                                 status: item_status_from_agent(status),
                                 truncated,
                                 ..AiMessage::default()
-                            });
-                            if !delta.is_empty() {
-                                return Ok(Some(AiEvent::AssistantDelta {
-                                    message_id: id,
-                                    text: delta,
-                                }));
+                            };
+                            if matches!(status, ItemStatus::Complete | ItemStatus::Stopped | ItemStatus::Failed) {
+                                self.assistant = None;
+                                return Ok(Some(AiEvent::AssistantCompleted(assistant)));
                             }
+                            self.assistant = Some(assistant);
                         }
                         item => {
                             let payload_bytes = match &item {
@@ -907,6 +869,9 @@ impl AiEventStream for RemoteAiEventStream {
                     text,
                     thinking,
                 } => {
+                    if self.assistant.as_ref().is_some_and(|message| message.id != item_id) {
+                        self.assistant = None;
+                    }
                     let current = self.assistant.get_or_insert_with(|| AiMessage {
                         id: item_id.clone(),
                         role: AiRole::Assistant,
@@ -1736,7 +1701,7 @@ async fn connect(
 {
     let socket = api::agent_socket(workspace.id.0.clone(), WebSocketOptions::new())
         .await
-        .map_err(|error| agent_error(error.to_string()))?;
+        .map_err(socket_error)?;
     socket
         .send(ClientMessage::Hello {
             version: PROTOCOL_VERSION,
@@ -2196,7 +2161,26 @@ fn skill_to_api(skill: AiSkill) -> api::PiSkill {
 mod tests {
     use syntaxis_agent::{AgentError, AgentErrorCode, ServerMessage};
 
-    use super::{action_completed, ai_ports};
+    use super::{action_completed, active_assistant, ai_ports};
+    use syntaxis_module_ai::{AiConversation, AiMessage, AiMessageStatus, AiRole};
+
+    #[test]
+    fn reattaching_only_resumes_an_inflight_assistant() {
+        let mut chat = AiConversation::default();
+        chat.messages.push(AiMessage {
+            role: AiRole::Assistant,
+            status: AiMessageStatus::Complete,
+            ..AiMessage::default()
+        });
+        assert!(active_assistant(&chat).is_none());
+        chat.messages[0].status = AiMessageStatus::Streaming;
+        assert_eq!(active_assistant(&chat), chat.messages.first());
+        chat.messages.push(AiMessage {
+            role: AiRole::User,
+            ..AiMessage::default()
+        });
+        assert!(active_assistant(&chat).is_none());
+    }
 
     #[test]
     fn session_lists_do_not_acknowledge_mutations() {

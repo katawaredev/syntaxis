@@ -160,6 +160,9 @@ pub(super) async fn agent_socket(
                             }
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            // Discard the retained backlog before reading the replacement
+                            // snapshot. Replaying its deltas would duplicate streamed text.
+                            events = agent.subscribe();
                             if socket.send(ServerMessage::Sessions { sessions: agent.sessions() }).await.is_err() {
                                 break;
                             }

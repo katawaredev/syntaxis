@@ -11,6 +11,7 @@ axum = { version = "0.8.9", features = ["macros", "ws"], optional = true }
 base64 = "0.23.1"
 bytes = "1.12.2"
 dioxus = { version = "0.7.10", features = ["fullstack"] }
+dioxus-sdk-time = "0.7.0"
 futures = "0.3.34"
 futures-util = "0.3.34"
 regex = "1.13.2"

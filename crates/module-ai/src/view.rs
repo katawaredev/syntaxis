@@ -522,7 +522,7 @@ pub fn AiView(
             }
             let queued_text = text.clone();
             spawn(async move {
-                match port
+                let result = port
                     .deliver(
                         &workspace,
                         &conversation_id,
@@ -533,9 +533,12 @@ pub fn AiView(
                             delivery,
                         },
                     )
-                    .await
-                {
-                    Ok(()) => {
+                    .await;
+                if conversation.peek().id != conversation_id {
+                    return;
+                }
+                match result {
+                    Ok(()) if *pending.peek() => {
                         conversation.write().pending_messages += 1;
                         match delivery {
                             crate::AiPromptDelivery::FollowUp => {
@@ -546,6 +549,7 @@ pub fn AiView(
                             }
                         }
                     }
+                    Ok(()) => {}
                     Err(problem) => error.set(Some(problem.message)),
                 }
             });

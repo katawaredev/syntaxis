@@ -12,16 +12,19 @@ pub(crate) async fn watch_ai_conversation(
     mut error: Signal<Option<String>>,
     list_refresh: Signal<u64>,
 ) {
-    let current = conversation.peek().clone();
-    if current.id.is_empty() || !current.running {
-        return;
-    }
+    let conversation_id = {
+        let current = conversation.peek();
+        if current.id.is_empty() || !current.running {
+            return;
+        }
+        current.id.clone()
+    };
     pending.set(true);
-    match port.watch(workspace, &current.id).await {
+    match port.watch(workspace, &conversation_id).await {
         Ok(events) => {
             consume_ai_events(
                 events,
-                &current.id,
+                &conversation_id,
                 conversation,
                 pending,
                 error,
@@ -30,7 +33,7 @@ pub(crate) async fn watch_ai_conversation(
             .await;
         }
         Err(problem) => {
-            if conversation.peek().id == current.id {
+            if conversation.peek().id == conversation_id {
                 error.set(Some(problem.message));
                 pending.set(false);
             }
@@ -123,11 +126,11 @@ pub fn apply_event_to_conversation(conversation: &mut AiConversation, event: &Ai
             conversation.clone_from(snapshot.as_ref());
         }
         AiEvent::UserMessage(message) => {
-            if conversation
-                .messages
-                .iter()
-                .any(|item| item.id == message.id)
-            {
+            if let Some(existing) = conversation.messages.iter_mut().find(|item| item.id == message.id) {
+                // Pi may attach the persistent entry ID after the live user event.
+                if existing.entry_id.is_none() {
+                    existing.entry_id.clone_from(&message.entry_id);
+                }
                 return;
             }
             if message.entry_id.is_some()

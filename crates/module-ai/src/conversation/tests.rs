@@ -130,6 +130,41 @@ fn repeated_user_events_are_idempotent() {
 }
 
 #[test]
+fn replay_enriches_entry_ids_without_collapsing_repeated_prompts() {
+    let mut chat = AiConversation::default();
+    for (id, entry) in [("a", None), ("a", Some("entry")), ("a", None), ("b", None)] {
+        apply_event_to_conversation(
+            &mut chat,
+            &AiEvent::UserMessage(AiMessage {
+                id: id.into(),
+                content: "continue".into(),
+                entry_id: entry.map(str::to_owned),
+                ..AiMessage::default()
+            }),
+        );
+    }
+    assert_eq!(chat.item_order, ["a", "b"]);
+    assert_eq!(chat.messages.len(), 2);
+    assert_eq!(chat.messages[0].entry_id.as_deref(), Some("entry"));
+}
+
+#[test]
+fn reconnect_replaces_partial_text_before_continuing_the_same_reply() {
+    let mut chat = AiConversation::default();
+    let delta = |text: &str| AiEvent::AssistantDelta {
+        message_id: "reply".into(),
+        text: text.into(),
+    };
+    apply_event_to_conversation(&mut chat, &delta("hel"));
+    let mut restored = chat.clone();
+    restored.messages[0].content = "hello".into();
+    apply_event_to_conversation(&mut chat, &AiEvent::ConversationUpdated(Box::new(restored)));
+    apply_event_to_conversation(&mut chat, &delta("!"));
+    assert_eq!(chat.item_order, ["reply"]);
+    assert_eq!(chat.messages[0].content, "hello!");
+}
+
+#[test]
 fn authoritative_user_event_replaces_the_local_placeholder() {
     let mut conversation = AiConversation::default();
     conversation.messages.push(AiMessage {
