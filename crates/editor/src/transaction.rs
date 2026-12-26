@@ -1,8 +1,8 @@
-//! Translate CodeMirror transactions against the original document, not earlier edits.
+//! Translate `CodeMirror` transactions against the original document, not earlier edits.
 
 use std::{borrow::Cow, cell::LazyCell};
 
-/// Apply `(start, end, insertion)` changes using CodeMirror UTF-16 coordinates.
+/// Apply `(start, end, insertion)` changes using `CodeMirror` UTF-16 coordinates.
 /// Invalid or overlapping ranges leave the entire document unchanged.
 pub fn apply_editor_transaction<'a>(
     value: &mut String,

@@ -301,7 +301,7 @@ impl FilesController {
     }
 }
 
-/// Applies CodeMirror UTF-16 changes to the matching text document.
+/// Applies `CodeMirror` UTF-16 changes to the matching text document.
 pub fn apply_document_edits(
     path: &str,
     edits: &[EditorEdit],

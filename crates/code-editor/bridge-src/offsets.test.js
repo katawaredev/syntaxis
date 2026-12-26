@@ -18,6 +18,13 @@ test("selection offsets encode only distinct spans through the last cursor", () 
     { from: 1, to: 3 },
     { from: 5, to: 5 },
   ]);
-  expect(ranges).toEqual([{ start: 1, end: 5 }, { start: 8, end: 8 }]);
-  expect(spans).toEqual([[0, 1], [1, 3], [3, 5]]);
+  expect(ranges).toEqual([
+    { start: 1, end: 5 },
+    { start: 8, end: 8 },
+  ]);
+  expect(spans).toEqual([
+    [0, 1],
+    [1, 3],
+    [3, 5],
+  ]);
 });
