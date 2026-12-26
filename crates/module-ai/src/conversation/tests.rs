@@ -85,6 +85,33 @@ fn disconnected_stream_finishes_partial_messages_without_changing_completed_ones
 }
 
 #[test]
+fn stream_end_does_not_turn_a_failed_reply_into_a_stopped_reply() {
+    let mut chat = AiConversation {
+        running: true,
+        ..AiConversation::default()
+    };
+    apply_event_to_conversation(
+        &mut chat,
+        &AiEvent::AssistantDelta {
+            message_id: "reply".into(),
+            text: "partial".into(),
+        },
+    );
+    apply_event_to_conversation(
+        &mut chat,
+        &AiEvent::Failed {
+            message: "Provider unavailable".into(),
+        },
+    );
+    finish_inflight(&mut chat, AiMessageStatus::Stopped);
+
+    assert_eq!(chat.messages[0].status, AiMessageStatus::Failed);
+    assert_eq!(chat.messages[0].content, "partial");
+    assert_eq!(chat.status_message, "Provider unavailable");
+    assert!(!chat.running);
+}
+
+#[test]
 fn streamed_deltas_are_reconciled_with_the_completed_message() {
     let mut conversation = AiConversation::default();
     apply_event_to_conversation(

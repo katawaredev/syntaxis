@@ -207,6 +207,7 @@ pub fn apply_event_to_conversation(conversation: &mut AiConversation, event: &Ai
                 conversation.item_order.push(message.id.clone());
             }
         }
+        AiEvent::SessionUsage(usage) => conversation.usage = Some(usage.clone()),
         AiEvent::UsageUpdated {
             input_tokens,
             output_tokens,
@@ -301,6 +302,8 @@ pub fn apply_event_to_conversation(conversation: &mut AiConversation, event: &Ai
             conversation.requested_composer_text = Some(text.clone());
         }
         AiEvent::Failed { message } => {
+            finish_inflight(conversation, AiMessageStatus::Failed);
+            conversation.status_message.clone_from(message);
             let id = format!("failure-{}", conversation.item_order.len());
             conversation.activity.push(AiActivity::Notice {
                 id: id.clone(),

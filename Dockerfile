@@ -98,7 +98,7 @@ EXPOSE 8080 5173
 COPY --chmod=755 docker-entrypoint.sh /usr/local/bin/docker-entrypoint
 
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/docker-entrypoint"]
-CMD ["just", "serve", "web", "0.0.0.0", "8080"]
+CMD ["just", "serve-server", "0.0.0.0", "8080"]
 
 FROM development AS build
 

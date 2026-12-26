@@ -136,6 +136,19 @@ pub(super) fn discard_git_change(path: String, revert_staged: bool, context: Git
                 return;
             }
         };
+        let has_local_edits = || {
+            context.documents.peek().iter().any(|document| {
+                matches!(document, OpenDocument::Text(buffer) if buffer.path == path
+                    && (buffer.is_dirty() || buffer.has_pending_save()))
+            })
+        };
+        if has_local_edits() {
+            set_error(
+                context.toast,
+                "Save or revert your editor changes before discarding Git changes.",
+            );
+            return;
+        }
         if revert_staged
             && let Err(error) = git
                 .unstage(&workspace, std::slice::from_ref(&relative))
@@ -156,16 +169,26 @@ pub(super) fn discard_git_change(path: String, revert_staged: bool, context: Git
             context.documents.read().iter().any(
                 |document| matches!(document, OpenDocument::Text(buffer) if buffer.path == path),
             );
-        if is_text {
-            if reload_text_document(&context.files, &workspace, &path, context.documents)
-                .await
-                .is_err()
+        if has_local_edits() {
+            set_error(
+                context.toast,
+                "Git changes were discarded. New editor changes were kept.",
+            );
+        } else if is_text {
+            if let Err(error) =
+                reload_text_document(&context.files, &workspace, &path, context.documents).await
             {
-                close_documents(
-                    std::slice::from_ref(&path),
-                    context.documents,
-                    context.active_path,
-                );
+                if error.code == syntaxis_app_contracts::AppErrorCode::NotFound
+                    && !has_local_edits()
+                {
+                    close_documents(
+                        std::slice::from_ref(&path),
+                        context.documents,
+                        context.active_path,
+                    );
+                } else {
+                    set_error(context.toast, error.message);
+                }
             }
         } else {
             close_documents(

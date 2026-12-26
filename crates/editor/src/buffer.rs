@@ -24,7 +24,15 @@ pub struct EditorBuffer {
     pub version: FileVersion,
     pub status: BufferStatus,
     pub config: EditorConfig,
-    pending_save: Option<String>,
+    pending_save: Option<PendingSave>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct PendingSave {
+    id: usize,
+    output: String,
+    // Only needed when EditorConfig changed the text written to disk.
+    original: Option<String>,
 }
 
 impl EditorBuffer {
@@ -51,11 +59,19 @@ impl EditorBuffer {
     }
 
     pub fn apply_edits(&mut self, edits: &[(usize, usize, String)]) -> bool {
-        let Some(edits) = normalize_edits(&self.contents, edits) else {
+        self.apply_transaction(
+            edits
+                .iter()
+                .map(|(start, end, text)| (*start, *end, text.as_str())),
+        )
+    }
+
+    pub fn apply_transaction<'a>(
+        &mut self,
+        edits: impl Iterator<Item = (usize, usize, &'a str)>,
+    ) -> bool {
+        if !crate::apply_editor_transaction(&mut self.contents, edits) {
             return false;
-        };
-        for (start, end, text) in edits {
-            self.contents.replace_range(start..end, text);
         }
         self.update_status();
         true
@@ -77,19 +93,33 @@ impl EditorBuffer {
         self.pending_save = None;
     }
 
-    pub fn begin_save(&mut self, contents: String) {
-        self.pending_save = Some(contents);
+    /// Returns an operation ID that follows the buffer across tab renames.
+    pub fn begin_save(&mut self, contents: String) -> usize {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT_SAVE: AtomicUsize = AtomicUsize::new(0);
+        let id = NEXT_SAVE.fetch_add(1, Ordering::Relaxed);
+        self.pending_save = Some(PendingSave {
+            id,
+            original: (self.contents != contents).then(|| self.contents.clone()),
+            output: contents,
+        });
+        id
+    }
+
+    pub fn owns_save(&self, id: usize) -> bool {
+        self.pending_save.as_ref().is_some_and(|save| save.id == id)
     }
 
     pub fn finish_save(&mut self, contents: String, version: FileVersion) {
+        if let Some(pending) = self.pending_save.take()
+            && pending.output == contents
+            && pending.original.as_ref() == Some(&self.contents)
+        {
+            self.contents.clone_from(&contents);
+        }
         self.saved_contents = contents;
         self.version = version;
-        self.pending_save = None;
-        self.status = if self.contents == self.saved_contents {
-            BufferStatus::Clean
-        } else {
-            BufferStatus::Dirty
-        };
+        self.update_status();
     }
 
     pub fn cancel_save(&mut self) {
@@ -106,7 +136,11 @@ impl EditorBuffer {
     }
 
     pub fn reconcile_external(&mut self, contents: String, version: FileVersion) -> ExternalChange {
-        if self.pending_save.as_deref() == Some(&contents) {
+        if self
+            .pending_save
+            .as_ref()
+            .is_some_and(|pending| pending.output == contents)
+        {
             self.finish_save(contents, version);
             return ExternalChange::Unchanged;
         }
@@ -130,39 +164,6 @@ impl EditorBuffer {
     pub fn is_dirty(&self) -> bool {
         self.status != BufferStatus::Clean
     }
-}
-
-fn normalize_edits<'a>(
-    contents: &str,
-    edits: &'a [(usize, usize, String)],
-) -> Option<Vec<(usize, usize, &'a str)>> {
-    let mut normalized = edits
-        .iter()
-        .map(|(edit_start, edit_end, text)| {
-            let start = utf16_offset_to_byte(contents, *edit_start)?;
-            let end = utf16_offset_to_byte(contents, *edit_end)?;
-            (start <= end).then_some((start, end, text.as_str()))
-        })
-        .collect::<Option<Vec<_>>>()?;
-    normalized.sort_unstable_by(|left, right| right.0.cmp(&left.0).then(right.1.cmp(&left.1)));
-    normalized
-        .windows(2)
-        .all(|pair| pair[0].0 >= pair[1].1)
-        .then_some(normalized)
-}
-
-fn utf16_offset_to_byte(value: &str, target: usize) -> Option<usize> {
-    let mut utf16_offset = 0;
-    for (byte_offset, character) in value.char_indices() {
-        if utf16_offset == target {
-            return Some(byte_offset);
-        }
-        utf16_offset += character.len_utf16();
-        if utf16_offset > target {
-            return None;
-        }
-    }
-    (utf16_offset == target).then_some(value.len())
 }
 
 #[cfg(test)]
@@ -221,6 +222,47 @@ mod tests {
         );
         assert_eq!(clean.status, BufferStatus::Conflict);
         assert_eq!(clean.contents, "mine, still typing");
+    }
+
+    #[test]
+    fn save_identity_survives_rename_but_not_reopening_the_same_path() {
+        let mut buffer = EditorBuffer::open(
+            "file.txt",
+            "old".into(),
+            version(3, 1),
+            EditorConfig::default(),
+        );
+        let mut reopened = buffer.clone();
+        let id = buffer.begin_save("next".into());
+        buffer.rename("other.txt");
+        reopened.begin_save("next".into());
+        assert!(buffer.owns_save(id));
+        assert!(!reopened.owns_save(id));
+        buffer.cancel_save();
+        assert!(!buffer.owns_save(id));
+    }
+
+    #[test]
+    fn formatted_save_applies_only_to_the_original_text() {
+        let mut buffer = EditorBuffer::open(
+            "file.txt",
+            "old".into(),
+            version(3, 1),
+            EditorConfig::default(),
+        );
+        buffer.edit("new".into());
+        buffer.begin_save("new\n".into());
+        buffer.finish_save("new\n".into(), version(4, 2));
+        assert_eq!(buffer.contents, "new\n");
+        assert!(!buffer.is_dirty());
+
+        buffer.edit("next".into());
+        buffer.begin_save("next\n".into());
+        buffer.edit("still typing".into());
+        buffer.reconcile_external("next\n".into(), version(5, 3));
+        buffer.finish_save("next\n".into(), version(5, 3));
+        assert_eq!(buffer.contents, "still typing");
+        assert!(buffer.is_dirty());
     }
 
     #[test]

@@ -117,6 +117,10 @@ impl AiClientPort for DioxusAi {
 
 #[async_trait(?Send)]
 impl AiConversationPort for DioxusAi {
+    fn streams_prompt_queue(&self) -> bool {
+        true
+    }
+
     fn supports_compaction(&self) -> bool {
         true
     }
@@ -951,10 +955,7 @@ impl AiEventStream for RemoteAiEventStream {
                     }));
                 }
                 ServerMessage::SessionStats { stats } => {
-                    return Ok(Some(AiEvent::UsageUpdated {
-                        input_tokens: stats.tokens.input,
-                        output_tokens: stats.tokens.output,
-                    }));
+                    return Ok(Some(AiEvent::SessionUsage(session_usage(&stats))));
                 }
                 ServerMessage::Status {
                     status,
@@ -1841,8 +1842,8 @@ fn unwrap_session_event(message: ServerMessage, conversation_id: &str) -> Server
     }
 }
 
-fn conversation_from_snapshot(id: String, snapshot: AgentSnapshot) -> AiConversation {
-    let usage = snapshot.session_stats.map(|stats| AiUsage {
+fn session_usage(stats: &syntaxis_agent::SessionStats) -> AiUsage {
+    AiUsage {
         total_tokens: stats.tokens.total,
         context_tokens: stats.context_tokens,
         context_window: stats.context_window,
@@ -1850,7 +1851,11 @@ fn conversation_from_snapshot(id: String, snapshot: AgentSnapshot) -> AiConversa
         cost_microusd: stats.cost_microusd,
         total_messages: stats.total_messages,
         tool_calls: stats.tool_calls,
-    });
+    }
+}
+
+fn conversation_from_snapshot(id: String, snapshot: AgentSnapshot) -> AiConversation {
+    let usage = snapshot.session_stats.as_ref().map(session_usage);
     let thinking_level = thinking_from_agent(snapshot.thinking_level);
     let activity = snapshot
         .items
@@ -1866,10 +1871,10 @@ fn conversation_from_snapshot(id: String, snapshot: AgentSnapshot) -> AiConversa
         snapshot.status,
         AgentStatus::Starting | AgentStatus::Working | AgentStatus::Compacting
     );
-    let status_message = snapshot.status_message.clone();
+    let status_message = snapshot.status_message;
     let pending_messages = snapshot.pending_messages;
-    let steering_queue = snapshot.steering_queue.clone();
-    let follow_up_queue = snapshot.follow_up_queue.clone();
+    let steering_queue = snapshot.steering_queue;
+    let follow_up_queue = snapshot.follow_up_queue;
     let commands = snapshot
         .commands
         .iter()

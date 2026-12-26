@@ -398,6 +398,7 @@ pub fn AiView(
             task.cancel();
         }
         conversation_loading.set(true);
+        visible_items.set(150);
         pending.set(false);
         session_action_busy.set(false);
         conversation_load_error.set(None);
@@ -507,20 +508,20 @@ pub fn AiView(
             )));
             return;
         }
+        let queued = pending();
+        if queued && !conversation.peek().supports_queued_prompts {
+            error.set(Some("Steering is unavailable with this AI runtime.".into()));
+            return;
+        }
         error.set(None);
         prompt.set(String::new());
         attachments.set(Vec::new());
         editing_message.set(None);
         let workspace = submit_workspace.clone();
-        let conversation_id = conversation().id;
-        if pending() {
-            if !conversation().supports_queued_prompts {
-                error.set(Some("Steering is unavailable with this AI runtime.".into()));
-                prompt.set(text);
-                attachments.set(images);
-                return;
-            }
-            let queued_text = text.clone();
+        let conversation_id = conversation.peek().id.clone();
+        if queued {
+            // An authoritative queue event can arrive before the delivery acknowledgment.
+            let local_echo = (!port.streams_prompt_queue()).then(|| text.clone());
             spawn(async move {
                 let result = port
                     .deliver(
@@ -537,20 +538,21 @@ pub fn AiView(
                 if conversation.peek().id != conversation_id {
                     return;
                 }
-                match result {
-                    Ok(()) if *pending.peek() => {
-                        conversation.write().pending_messages += 1;
+                match (result, local_echo) {
+                    (Ok(()), Some(queued_text)) if *pending.peek() => {
+                        let mut chat = conversation.write();
+                        chat.pending_messages += 1;
                         match delivery {
                             crate::AiPromptDelivery::FollowUp => {
-                                conversation.write().follow_up_queue.push(queued_text);
+                                chat.follow_up_queue.push(queued_text);
                             }
                             crate::AiPromptDelivery::Prompt | crate::AiPromptDelivery::Steer => {
-                                conversation.write().steering_queue.push(queued_text);
+                                chat.steering_queue.push(queued_text);
                             }
                         }
                     }
-                    Ok(()) => {}
-                    Err(problem) => error.set(Some(problem.message)),
+                    (Ok(()), _) => {}
+                    (Err(problem), _) => error.set(Some(problem.message)),
                 }
             });
             return;
@@ -616,7 +618,8 @@ pub fn AiView(
     });
 
     let available_models = models().and_then(Result::ok).unwrap_or_default();
-    let accepts_images = conversation()
+    let accepts_images = conversation
+        .read()
         .selected_model_id
         .as_ref()
         .is_some_and(|selected| {
@@ -628,12 +631,13 @@ pub fn AiView(
         && !active_conversation_id().is_empty()
         && (!prompt().trim().is_empty() || !attachments().is_empty())
         && (attachments().is_empty() || accepts_images);
-    let agent_name = conversation()
+    let agent_name = conversation
+        .read()
         .selected_model_id
         .as_ref()
         .and_then(|selected| available_models.iter().find(|model| &model.id == selected))
         .map_or_else(|| "Assistant".to_owned(), |model| model.label.clone());
-    let matching_commands = matching_ai_commands(&conversation().commands, &prompt());
+    let matching_commands = matching_ai_commands(&conversation.read().commands, &prompt.read());
     let active_mention = ai_mention_query(&prompt());
     let mention_paths = file_mentions().and_then(Result::ok).unwrap_or_default();
     let selected_command = matching_commands
@@ -653,14 +657,16 @@ pub fn AiView(
             Some(Ok(paths)) if paths.is_empty() => Some("No project files match.".to_owned()),
             Some(Ok(_)) => None,
         });
-    let ordered_items = ordered_conversation_items(&conversation());
-    let hidden_items = ordered_items.len().saturating_sub(visible_items());
-    let rendered_items = ordered_items
-        .into_iter()
-        .skip(hidden_items)
-        .collect::<Vec<_>>();
-    let worktree_disabled_reason = if !conversation().messages.is_empty()
-        || !conversation().activity.is_empty()
+    let (hidden_items, rendered_items) =
+        visible_conversation_items(&conversation.read(), visible_items());
+    let show_status_error = !pending() && {
+        let status = conversation.read().status_message.to_ascii_lowercase();
+        ["fail", "error", "stopped"]
+            .iter()
+            .any(|word| status.contains(*word))
+    };
+    let worktree_disabled_reason = if !conversation.read().messages.is_empty()
+        || !conversation.read().activity.is_empty()
         || pending()
     {
         Some("Workspace cannot be changed after the chat starts".to_owned())
@@ -820,7 +826,7 @@ pub fn AiView(
                                     for item in items {
                                         if conversation_query().trim().is_empty() || item.title.to_lowercase().contains(&conversation_query().trim().to_lowercase()) {
                                             {
-                                                let selected = conversation().id == item.id;
+                                                let selected = conversation.read().id == item.id;
                                                 let clone_port = ports.conversation().cloned();
                                                 let clone_workspace = workspace.clone();
                                                 let export_port = ports.conversation().cloned();
@@ -899,9 +905,9 @@ pub fn AiView(
                     div { class: "max-md:hidden", IconButton { label: if sidebar_open() { "Hide AI sidebar" } else { "Show AI sidebar" }, icon: AppIcon::Explorer, pressed: sidebar_open(), onclick: move |_| sidebar_open.toggle() } }
                     div { class: "hidden max-md:block", IconButton { label: if mobile_sidebar_open() { "Hide AI sidebar" } else { "Show AI sidebar" }, icon: AppIcon::Explorer, pressed: mobile_sidebar_open(), onclick: move |_| mobile_sidebar_open.toggle() } }
                     if !active_conversation_id().is_empty() {
-                        span { class: ai_header_status_dot(pending(), &conversation().status_message), aria_hidden: true }
+                        span { class: ai_header_status_dot(pending(), &conversation.read().status_message), aria_hidden: true }
                     }
-                    strong { class: "min-w-0 flex-1 truncate text-xs", if active_conversation_id().is_empty() { "Chat" } else if let Some(title) = conversation().extension_title { "{title}" } else if conversation().title.is_empty() { "New chat" } else { "{conversation().title}" } }
+                    strong { class: "min-w-0 flex-1 truncate text-xs", if active_conversation_id().is_empty() { "Chat" } else if let Some(title) = conversation.read().extension_title.clone() { "{title}" } else if conversation.read().title.is_empty() { "New chat" } else { "{conversation.read().title}" } }
                     if ports.worktrees().is_some() {
                         details { class: "group relative min-w-0",
                             summary { class: "flex h-8 max-w-44 cursor-pointer list-none items-center gap-1.5 rounded-lg px-2 text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground",
@@ -938,10 +944,10 @@ pub fn AiView(
                     }
                     if !active_conversation_id().is_empty() {
                     crate::usage::UsageMenu {
-                        stats: conversation().usage,
-                        statuses: conversation().extension_statuses,
+                        stats: conversation.read().usage.clone(),
+                        statuses: conversation.read().extension_statuses.clone(),
                         compact_supported: ports.conversation().is_some_and(|port| port.supports_compaction()),
-                        compact_disabled: pending() || conversation_loading() || conversation().messages.is_empty(),
+                        compact_disabled: pending() || conversation_loading() || conversation.read().messages.is_empty(),
                         on_compact: move |()| {
                             compact_instructions.set(String::new());
                             compact_open.set(true);
@@ -949,13 +955,9 @@ pub fn AiView(
                     }
                     }
                 }
-                if !pending()
-                    && (conversation().status_message.to_ascii_lowercase().contains("fail")
-                        || conversation().status_message.to_ascii_lowercase().contains("error")
-                        || conversation().status_message.to_ascii_lowercase().contains("stopped"))
-                {
+                if show_status_error {
                     div { class: "border-b border-destructive/25 bg-destructive/8 px-3 py-2 text-center text-[11px] text-destructive", role: "alert",
-                        "{conversation().status_message}"
+                        "{conversation.read().status_message}"
                     }
                 }
                 div { class: "min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 [scrollbar-gutter:stable] max-md:px-2.5", "data-agent-scroll": true, role: "log", aria_live: "polite",
@@ -976,7 +978,7 @@ pub fn AiView(
                                 h2 { class: "text-lg font-semibold tracking-tight text-foreground", "No chats yet" }
                                 p { class: "mt-1.5 max-w-sm text-xs leading-relaxed text-muted-foreground", "Press New chat to start a conversation, or open Settings to configure your assistant." }
                             }
-                        } else if conversation().messages.is_empty() && conversation().activity.is_empty() {
+                        } else if conversation.read().messages.is_empty() && conversation.read().activity.is_empty() {
                             div { class: "mx-auto flex min-h-full w-full max-w-2xl flex-col items-center justify-center px-3 py-8 text-center",
                                 h2 { class: "text-lg font-semibold tracking-tight text-foreground", "What should we work on?" }
                                 div { class: "mt-5 grid w-full max-w-md gap-2 sm:grid-cols-3",
@@ -997,7 +999,7 @@ pub fn AiView(
                         if !conversation_loading() {
                             if hidden_items > 0 {
                                 div { class: "mb-3 flex justify-center",
-                                    Button { label: format!("Load {hidden_items} earlier items"), kind: ButtonKind::Ghost, onclick: move |_| *visible_items.write() += 100 }
+                                    Button { label: format!("Load {} earlier items", hidden_items.min(100)), kind: ButtonKind::Ghost, onclick: move |_| *visible_items.write() += 100 }
                                 }
                             }
                             for item in rendered_items {
@@ -1064,7 +1066,7 @@ pub fn AiView(
                 if !active_conversation_id().is_empty() {
                 form { class: "bg-card px-2.5 pt-1 pb-[max(0.65rem,env(safe-area-inset-bottom))]", onsubmit: move |event| { event.prevent_default(); submit.call(if pending() { crate::AiPromptDelivery::Steer } else { crate::AiPromptDelivery::Prompt }); },
                     div { class: "relative mx-auto max-w-3xl rounded-2xl border border-input bg-card shadow-[0_8px_30px_#0002] focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/20",
-                        ExtensionWidgets { widgets: conversation().extension_widgets, placement: "aboveEditor" }
+                        ExtensionWidgets { widgets: conversation.read().extension_widgets.clone(), placement: "aboveEditor" }
                         if let Some(mention) = active_mention.clone() {
                             if !mention_paths.is_empty() || mention_status.is_some() {
                                 div { class: "absolute right-0 bottom-[calc(100%+7px)] left-0 z-60 overflow-hidden rounded-xl border border-border bg-popover shadow-2xl",
@@ -1124,10 +1126,10 @@ pub fn AiView(
                         if !attachments().is_empty() && !accepts_images {
                             p { class: "border-b border-warning/25 bg-warning/8 px-3 py-2 text-[10px] text-warning", role: "status", "Choose a vision-capable model to send these images." }
                         }
-                        if !conversation().steering_queue.is_empty() || !conversation().follow_up_queue.is_empty() {
+                        if !conversation.read().steering_queue.is_empty() || !conversation.read().follow_up_queue.is_empty() {
                             div { class: "grid max-h-28 gap-1 overflow-y-auto border-b border-border/70 bg-secondary/25 px-3 py-2 text-[10px]", role: "status", aria_live: "polite",
-                                for queued in conversation().steering_queue { div { class: "flex min-w-0 items-center gap-2", span { class: "shrink-0 rounded bg-primary/10 px-1.5 py-0.5 font-medium text-primary", "Next turn" } span { class: "truncate text-muted-foreground", "{queued}" } } }
-                                for queued in conversation().follow_up_queue { div { class: "flex min-w-0 items-center gap-2", span { class: "shrink-0 rounded bg-secondary px-1.5 py-0.5 font-medium text-foreground", "After task" } span { class: "truncate text-muted-foreground", "{queued}" } } }
+                                for queued in conversation.read().steering_queue.clone() { div { class: "flex min-w-0 items-center gap-2", span { class: "shrink-0 rounded bg-primary/10 px-1.5 py-0.5 font-medium text-primary", "Next turn" } span { class: "truncate text-muted-foreground", "{queued}" } } }
+                                for queued in conversation.read().follow_up_queue.clone() { div { class: "flex min-w-0 items-center gap-2", span { class: "shrink-0 rounded bg-secondary px-1.5 py-0.5 font-medium text-foreground", "After task" } span { class: "truncate text-muted-foreground", "{queued}" } } }
                             }
                         }
                         div { class: "ai-composer-editor",
@@ -1214,7 +1216,7 @@ pub fn AiView(
                                     }
                                 } }
                             }
-                            span { class: "min-w-0 flex-1 truncate text-[9px] text-muted-foreground max-[520px]:hidden", if pending() { if conversation().pending_messages > 0 { "Steer queued · {conversation().pending_messages} pending" } else { "Enter steers · Shift+Enter adds a line" } } else { "Markdown supported · Enter sends · Shift+Enter adds a line" } }
+                            span { class: "min-w-0 flex-1 truncate text-[9px] text-muted-foreground max-[520px]:hidden", if pending() { if conversation.read().pending_messages > 0 { "Queued · {conversation.read().pending_messages} pending" } else { "Enter steers · Shift+Enter adds a line" } } else { "Markdown supported · Enter sends · Shift+Enter adds a line" } }
                             if pending() {
                                 IconButton { label: "Cancel response", icon: AppIcon::Stop, danger: true, onclick: move |_| {
                                     let Some(port) = cancel_port.clone() else { return; };
@@ -1229,7 +1231,7 @@ pub fn AiView(
                             }
                         }
                         }
-                        ExtensionWidgets { widgets: conversation().extension_widgets, placement: "belowEditor" }
+                        ExtensionWidgets { widgets: conversation.read().extension_widgets.clone(), placement: "belowEditor" }
                     }
                 }
                 }
@@ -1428,7 +1430,7 @@ pub fn AiView(
                 }
             }
         }
-        if let Some(request) = conversation().extension_request {
+        if let Some(request) = conversation.read().extension_request.clone() {
             {
                 let request_id = request.id.clone();
                 rsx! {
@@ -1596,13 +1598,14 @@ fn AiModelPicker(
         .iter()
         .map(|model| model.id.clone())
         .collect::<Vec<_>>();
-    let signature = model_keys.join("\n");
     let sync_workspace = workspace.clone();
     let sync_port = ports.models().cloned();
-    let selected_for_sync = conversation().selected_model_id;
+    let selected_for_sync = conversation.read().selected_model_id.clone();
+    let sync_chat = conversation.read().id.clone();
+    let signature = format!("{sync_chat}\n{}", model_keys.join("\n"));
 
     use_effect(move || {
-        if signature.is_empty() || synced_signature() == signature {
+        if sync_chat.is_empty() || model_keys.is_empty() || synced_signature() == signature {
             return;
         }
         synced_signature.set(signature.clone());
@@ -1612,21 +1615,31 @@ fn AiModelPicker(
         let workspace = sync_workspace.clone();
         let available = model_keys.clone();
         let selected = selected_for_sync.clone();
+        let conversation_id = sync_chat.clone();
         spawn(async move {
-            match port.sync_preferences(&workspace, available).await {
+            let result = port.sync_preferences(&workspace, available).await;
+            if conversation.peek().id != conversation_id {
+                return;
+            }
+            match result {
                 Ok(synced) => {
                     let restored = selected
                         .as_ref()
                         .and_then(|model_id| synced.efforts.get(model_id).copied());
                     preferences.set(synced);
-                    if let (Some(_), Some(level)) = (selected, restored)
-                        && conversation().thinking_level != level
+                    if let Some(level) = restored
+                        && conversation.peek().selected_model_id == selected
+                        && conversation.peek().thinking_level != level
                     {
-                        let conversation_id = conversation().id;
-                        if let Err(problem) = port
+                        let result = port
                             .select_thinking_level(&workspace, &conversation_id, level)
-                            .await
+                            .await;
+                        if conversation.peek().id != conversation_id
+                            || conversation.peek().selected_model_id != selected
                         {
+                            return;
+                        }
+                        if let Err(problem) = result {
                             error.set(Some(problem.message));
                         } else {
                             conversation.write().thinking_level = level;
@@ -1638,15 +1651,18 @@ fn AiModelPicker(
         });
     });
 
-    let selected = conversation()
+    let selected = conversation
+        .read()
         .selected_model_id
         .as_ref()
         .and_then(|selected| models.iter().find(|model| &model.id == selected))
         .cloned();
     let selected_name = selected.as_ref().map_or_else(
         || {
-            conversation()
+            conversation
+                .read()
                 .selected_model_id
+                .clone()
                 .unwrap_or_else(|| "Choose model".to_owned())
         },
         |model| model.label.clone(),
@@ -1658,7 +1674,7 @@ fn AiModelPicker(
                 format!(
                     "{} · {} effort",
                     model.provider,
-                    conversation().thinking_level.label()
+                    conversation.read().thinking_level.label()
                 )
             } else {
                 model.provider.clone()
@@ -1769,7 +1785,7 @@ fn AiModelPicker(
                                 div { class: "flex flex-wrap gap-1",
                                     for level in model.thinking_levels.clone() {
                                         button {
-                                            class: if conversation().thinking_level == level { "rounded-md bg-primary px-2 py-1 text-[9px] font-semibold text-primary-foreground" } else { "rounded-md border border-input bg-background px-2 py-1 text-[9px] text-muted-foreground hover:bg-accent hover:text-foreground" },
+                                            class: if conversation.read().thinking_level == level { "rounded-md bg-primary px-2 py-1 text-[9px] font-semibold text-primary-foreground" } else { "rounded-md border border-input bg-background px-2 py-1 text-[9px] text-muted-foreground hover:bg-accent hover:text-foreground" },
                                             r#type: "button",
                                             disabled,
                                             onclick: {
@@ -1779,10 +1795,12 @@ fn AiModelPicker(
                                                 move |_| {
                                                     let Some(port) = port.clone() else { return; };
                                                     let workspace = workspace.clone();
-                                                    let conversation_id = conversation().id;
+                                                    let conversation_id = conversation.peek().id.clone();
                                                     let model_id = model_id.clone();
                                                     spawn(async move {
-                                                        match port.select_thinking_level(&workspace, &conversation_id, level).await {
+                                                        let result = port.select_thinking_level(&workspace, &conversation_id, level).await;
+                                                        if conversation.peek().id != conversation_id || conversation.peek().selected_model_id.as_ref() != Some(&model_id) { return; }
+                                                        match result {
                                                             Ok(()) => {
                                                                 conversation.write().thinking_level = level;
                                                                 match port.remember_effort(&workspace, &model_id, level).await {
@@ -1853,18 +1871,22 @@ fn AiModelRow(
                     let Some(port) = port.clone() else { return; };
                     let workspace = workspace.clone();
                     let model = select_model.clone();
-                    let conversation_id = conversation().id;
-                    let remembered = preferences().efforts.get(&model.id).copied()
+                    let conversation_id = conversation.peek().id.clone();
+                    let remembered = preferences.peek().efforts.get(&model.id).copied()
                         .filter(|level| model.thinking_levels.contains(level));
                     spawn(async move {
-                        match port.select_model(&workspace, &conversation_id, &model.id).await {
+                        let result = port.select_model(&workspace, &conversation_id, &model.id).await;
+                        if conversation.peek().id != conversation_id { return; }
+                        match result {
                             Ok(()) => {
                                 conversation.write().selected_model_id = Some(model.id.clone());
-                                if !model.thinking_levels.contains(&conversation().thinking_level) {
+                                if !model.thinking_levels.contains(&conversation.peek().thinking_level) {
                                     conversation.write().thinking_level = model.thinking_levels.first().copied().unwrap_or(AiThinkingLevel::Off);
                                 }
                                 if let Some(level) = remembered {
-                                    match port.select_thinking_level(&workspace, &conversation_id, level).await {
+                                    let result = port.select_thinking_level(&workspace, &conversation_id, level).await;
+                                    if conversation.peek().id != conversation_id || conversation.peek().selected_model_id.as_ref() != Some(&model.id) { return; }
+                                    match result {
                                         Ok(()) => conversation.write().thinking_level = level,
                                         Err(problem) => error.set(Some(problem.message)),
                                     }
@@ -2011,38 +2033,56 @@ enum OrderedConversationItem {
     Activity(AiActivity),
 }
 
-fn ordered_conversation_items(conversation: &AiConversation) -> Vec<OrderedConversationItem> {
-    let mut items = Vec::with_capacity(conversation.messages.len() + conversation.activity.len());
-    for id in &conversation.item_order {
-        if let Some(message) = conversation
-            .messages
-            .iter()
-            .find(|message| message.id == *id)
-        {
-            items.push(OrderedConversationItem::Message(message.clone()));
-        } else if let Some(activity) = conversation
-            .activity
-            .iter()
-            .find(|activity| activity_id(activity) == id)
-        {
-            items.push(OrderedConversationItem::Activity(activity.clone()));
-        }
+fn visible_conversation_items(
+    conversation: &AiConversation,
+    limit: usize,
+) -> (usize, Vec<OrderedConversationItem>) {
+    enum ItemRef<'a> {
+        Message(&'a AiMessage),
+        Activity(&'a AiActivity),
     }
+
+    // Order references first: hidden history can contain large images and tool output.
+    let mut by_id = std::collections::HashMap::with_capacity(
+        conversation.messages.len() + conversation.activity.len(),
+    );
     for message in &conversation.messages {
-        if !conversation.item_order.contains(&message.id) {
-            items.push(OrderedConversationItem::Message(message.clone()));
-        }
+        by_id.insert(message.id.as_str(), ItemRef::Message(message));
     }
     for activity in &conversation.activity {
-        if !conversation
-            .item_order
-            .iter()
-            .any(|id| id == activity_id(activity))
-        {
-            items.push(OrderedConversationItem::Activity(activity.clone()));
+        by_id
+            .entry(activity_id(activity))
+            .or_insert(ItemRef::Activity(activity));
+    }
+    let mut items = Vec::with_capacity(by_id.len());
+    for id in &conversation.item_order {
+        if let Some(item) = by_id.remove(id.as_str()) {
+            items.push(item);
         }
     }
-    items
+    // Older snapshots can omit some or all ordering metadata.
+    if !by_id.is_empty() {
+        for id in conversation
+            .messages
+            .iter()
+            .map(|message| message.id.as_str())
+            .chain(conversation.activity.iter().map(activity_id))
+        {
+            if let Some(item) = by_id.remove(id) {
+                items.push(item);
+            }
+        }
+    }
+    let hidden = items.len().saturating_sub(limit);
+    let visible = items
+        .into_iter()
+        .skip(hidden)
+        .map(|item| match item {
+            ItemRef::Message(message) => OrderedConversationItem::Message(message.clone()),
+            ItemRef::Activity(activity) => OrderedConversationItem::Activity(activity.clone()),
+        })
+        .collect();
+    (hidden, visible)
 }
 
 fn format_tool_duration(millis: u64) -> String {
@@ -4004,6 +4044,25 @@ fn apply_ai_client_event(
 mod tests {
     use super::{filtered_extensions, highlighted_parts};
     use crate::AiExtension;
+
+    #[test]
+    fn visible_history_skips_duplicates_and_appends_unordered_messages() {
+        let chat = crate::AiConversation {
+            messages: ["a", "b", "c"]
+                .map(|id| crate::AiMessage {
+                    id: id.into(),
+                    ..Default::default()
+                })
+                .into(),
+            item_order: vec!["b".into(), "missing".into(), "b".into(), "a".into()],
+            ..Default::default()
+        };
+        let (hidden, visible) = super::visible_conversation_items(&chat, 2);
+        assert_eq!(hidden, 1);
+        assert!(
+            matches!(visible.as_slice(), [super::OrderedConversationItem::Message(a), super::OrderedConversationItem::Message(c)] if a.id == "a" && c.id == "c")
+        );
+    }
 
     fn extension(
         name: &str,

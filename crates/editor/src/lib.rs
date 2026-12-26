@@ -5,6 +5,7 @@ mod config;
 mod language;
 mod language_service;
 mod search;
+mod transaction;
 mod tree;
 
 pub use buffer::{BufferStatus, EditorBuffer, ExternalChange};
@@ -18,4 +19,5 @@ pub use language_service::{
     language_servers_for_language, profile_language_id,
 };
 pub use search::{SearchOptions, find_matches, replace_all_search_matches, replace_search_match};
+pub use transaction::apply_editor_transaction;
 pub use tree::{ExplorerNode, ExplorerTree, path_is_ignored};

@@ -521,6 +521,7 @@ pub enum AiEvent {
         duration_ms: Option<u64>,
     },
     ActivityUpdated(AiActivity),
+    SessionUsage(AiUsage),
     UsageUpdated {
         input_tokens: u64,
         output_tokens: u64,

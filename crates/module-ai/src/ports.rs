@@ -38,6 +38,11 @@ pub trait AiClientPort: Send + Sync {
 
 #[async_trait(?Send)]
 pub trait AiConversationPort: Send + Sync {
+    /// Whether the active stream supplies authoritative queue updates after delivery.
+    fn streams_prompt_queue(&self) -> bool {
+        false
+    }
+
     /// Whether this service can summarize older context in a conversation.
     fn supports_compaction(&self) -> bool {
         false

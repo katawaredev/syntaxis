@@ -1,3 +1,4 @@
+import { bytePositions, selectionBytes } from "./offsets.js";
 import {
   autocompletion,
   closeBrackets,
@@ -122,20 +123,6 @@ export async function startEditor(dioxus) {
   const mount = document.getElementById(initial.id);
   if (!(mount instanceof HTMLElement)) return;
 
-  const encoder = new TextEncoder();
-  const byteToCodeUnit = (value, byteOffset) => {
-    let bytes = 0;
-    let codeUnits = 0;
-    for (const character of value) {
-      const width = encoder.encode(character).length;
-      if (bytes + width > byteOffset) break;
-      bytes += width;
-      codeUnits += character.length;
-    }
-    return codeUnits;
-  };
-  const codeUnitToByte = (value, offset) => encoder.encode(value.slice(0, offset)).length;
-
   const languageCompartment = new Compartment();
   const languageServiceCompartment = new Compartment();
   const autocompleteCompartment = new Compartment();
@@ -163,10 +150,11 @@ export async function startEditor(dioxus) {
 
   const searchDecorations = (value, ranges, activeRange) => {
     const marks = [];
+    const position = bytePositions(value);
     for (let index = 0; index < ranges.length; index += 1) {
       const range = ranges[index];
-      const from = byteToCodeUnit(value, range.start);
-      const to = byteToCodeUnit(value, range.end);
+      const from = position(range.start);
+      const to = position(range.end);
       if (from >= to || to > value.length) continue;
       marks.push(
         Decoration.mark({
@@ -443,20 +431,16 @@ export async function startEditor(dioxus) {
     emitSearch(state);
   };
   const emitSelection = (state) => {
-    const value = state.doc.toString();
     const main = state.selection.main;
     const line = state.doc.lineAt(main.head);
+    const ranges = selectionBytes(state.doc, state.selection.ranges);
     dioxus.send({
       type: "selection",
-      start: codeUnitToByte(value, main.from),
-      end: codeUnitToByte(value, main.to),
+      ...ranges[state.selection.mainIndex],
       line: line.number,
       column: main.head - line.from + 1,
-      selection_count: state.selection.ranges.length,
-      ranges: state.selection.ranges.map((range) => ({
-        start: codeUnitToByte(value, range.from),
-        end: codeUnitToByte(value, range.to),
-      })),
+      selection_count: ranges.length,
+      ranges,
     });
   };
 
@@ -574,16 +558,20 @@ export async function startEditor(dioxus) {
       effects.push(view.scrollSnapshot());
       effects.push(diffCompartment.reconfigure(diffExtension(config)));
     }
-    const currentValue = view.state.doc.toString();
+    const value = config.value.replace(/\r\n?/g, "\n");
+    const doc = view.state.doc;
     suppressInput = true;
-    view.dispatch({
-      changes:
-        currentValue === config.value
-          ? undefined
-          : { from: 0, to: currentValue.length, insert: config.value },
-      effects,
-    });
-    suppressInput = false;
+    try {
+      view.dispatch({
+        changes:
+          doc.length === value.length && doc.toString() === value
+            ? undefined
+            : { from: 0, to: doc.length, insert: value },
+        effects,
+      });
+    } finally {
+      suppressInput = false;
+    }
     currentConfig = config;
     if (restoredScroll) {
       view.requestMeasure({
@@ -651,18 +639,19 @@ export async function startEditor(dioxus) {
       });
       view.focus();
     } else if (command.type === "select") {
-      const value = view.state.doc.toString();
-      const anchor = byteToCodeUnit(value, command.start);
-      const head = byteToCodeUnit(value, command.end);
+      const position = bytePositions(view.state.doc.toString());
+      const anchor = position(command.start);
+      const head = position(command.end);
       view.dispatch({
         selection: { anchor, head },
         scrollIntoView: true,
       });
       view.focus();
     } else if (command.type === "replace") {
-      const anchor = byteToCodeUnit(command.value, command.start);
-      const head = byteToCodeUnit(command.value, command.end);
-      suppressInput = true;
+      // Let the update listener send the same edit and selection events as typing.
+      const position = bytePositions(command.value);
+      const anchor = position(command.start);
+      const head = position(command.end);
       view.dispatch({
         changes: {
           from: 0,
@@ -672,9 +661,6 @@ export async function startEditor(dioxus) {
         selection: EditorSelection.single(anchor, head),
         scrollIntoView: true,
       });
-      suppressInput = false;
-      dioxus.send({ type: "input", value: command.value });
-      emitSelection(view.state);
       view.focus();
     } else if (command.type === "search_next") {
       findNext(view);

@@ -158,6 +158,22 @@ impl WorkspaceFiles for BrowserWorkspaceFiles {
         Ok(version)
     }
 
+    async fn save_text(
+        &self,
+        workspace: &WorkspaceRecord,
+        path: &RelativePath,
+        content: &str,
+        baseline: &TextFile,
+        max_bytes: u64,
+    ) -> WorkspaceResult<FileVersion> {
+        let version = self
+            .inner
+            .save_text(workspace, path, content, baseline, max_bytes)
+            .await?;
+        self.changed(workspace, vec![(path.clone(), ChangeKind::Modified)]);
+        Ok(version)
+    }
+
     async fn write_binary(
         &self,
         workspace: &WorkspaceRecord,

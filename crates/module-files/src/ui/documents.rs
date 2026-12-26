@@ -289,7 +289,15 @@ pub(super) fn save_and_close(
             set_error(toast, error.message);
             return;
         }
-        close_documents(&paths, documents, active_path);
-        close_request.set(None);
+        // A cancelled or superseded prompt no longer owns these tabs.
+        if close_request
+            .peek()
+            .as_ref()
+            .is_some_and(|request| request.paths == paths)
+        {
+            close_request.set(None);
+            // A buffer may have changed while this or a later tab was saving.
+            request_close_many(paths, documents, active_path, close_request);
+        }
     });
 }

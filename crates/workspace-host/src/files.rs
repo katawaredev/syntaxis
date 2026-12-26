@@ -1,6 +1,8 @@
 use std::{
     fs::{self, File},
     io::{Read, Write},
+    path::Path,
+    sync::Mutex,
 };
 
 use async_trait::async_trait;
@@ -21,6 +23,34 @@ use crate::{
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HostWorkspaceFiles;
+
+// Serialize only the final version check and rename, never staging or fsync.
+// This coordinates host writes, not unrelated processes editing the workspace.
+static COMMIT_LOCK: Mutex<()> = Mutex::new(());
+
+fn commit_file(
+    temporary: NamedTempFile,
+    path: &Path,
+    expected: Option<&FileVersion>,
+) -> WorkspaceResult<FileVersion> {
+    let _guard = COMMIT_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(expected) = expected {
+        let current = path.metadata().map_err(map_io_error)?;
+        require_regular_file(&current)?;
+        if version_from_metadata(&current)? != *expected {
+            return Err(WorkspaceError::new(
+                ErrorCode::Conflict,
+                "The file changed outside the editor. Reload it before saving.",
+            ));
+        }
+    }
+    let saved = temporary
+        .persist(path)
+        .map_err(|error| map_io_error(error.error))?;
+    version_from_metadata(&saved.metadata().map_err(map_io_error)?)
+}
 
 impl HostWorkspaceFiles {
     fn list_entries(
@@ -228,10 +258,7 @@ impl HostWorkspaceFiles {
                 .set_permissions(permissions)
                 .map_err(map_io_error)?;
         }
-        temporary
-            .persist(&path)
-            .map_err(|error| map_io_error(error.error))?;
-        version_from_metadata(&path.metadata().map_err(map_io_error)?)
+        commit_file(temporary, &path, None)
     }
 
     fn write_text_file(
@@ -247,15 +274,6 @@ impl HostWorkspaceFiles {
         let path = scope.existing(relative)?;
         let metadata = path.metadata().map_err(map_io_error)?;
         require_regular_file(&metadata)?;
-        if expected
-            .is_some_and(|expected| version_from_metadata(&metadata).as_ref() != Ok(expected))
-        {
-            return Err(WorkspaceError::new(
-                ErrorCode::Conflict,
-                "The file changed outside the editor. Reload it before saving.",
-            ));
-        }
-
         let parent = path.parent().ok_or_else(WorkspaceError::internal)?;
         let mut temporary = NamedTempFile::new_in(parent).map_err(map_io_error)?;
         temporary
@@ -266,11 +284,7 @@ impl HostWorkspaceFiles {
             .as_file()
             .set_permissions(metadata.permissions())
             .map_err(map_io_error)?;
-        temporary
-            .persist(&path)
-            .map_err(|error| map_io_error(error.error))?;
-        let version = version_from_metadata(&path.metadata().map_err(map_io_error)?)?;
-        Ok(version)
+        commit_file(temporary, &path, expected)
     }
 }
 

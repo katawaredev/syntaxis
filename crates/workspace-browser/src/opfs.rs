@@ -525,6 +525,21 @@ impl WorkspaceFiles for OpfsWorkspaceFiles {
         ensure_size(length, max_bytes)?;
         write_file(&opfs_root().await?, path, content.as_bytes(), expected).await
     }
+    async fn save_text(
+        &self,
+        _workspace: &WorkspaceRecord,
+        path: &RelativePath,
+        content: &str,
+        baseline: &TextFile,
+        max_bytes: u64,
+    ) -> WorkspaceResult<FileVersion> {
+        ensure_size(u64::try_from(content.len()).unwrap_or(u64::MAX), max_bytes)?;
+        let (parent, name) = resolve_parent(&opfs_root().await?, path).await?;
+        let handle = get_file_handle(&parent, &name, false).await?;
+        write_file_to_handle(&handle, content.as_bytes(), Some(baseline)).await?;
+        file_version(&file_from_handle(&handle).await?)
+    }
+
     async fn write_binary(
         &self,
         _workspace: &WorkspaceRecord,
@@ -830,6 +845,10 @@ async fn file_from_directory(
     name: &str,
 ) -> WorkspaceResult<File> {
     let handle = get_file_handle(parent, name, false).await?;
+    file_from_handle(&handle).await
+}
+
+async fn file_from_handle(handle: &FileSystemFileHandle) -> WorkspaceResult<File> {
     let value = JsFuture::from(handle.get_file())
         .await
         .map_err(|error| browser_error("Could not open the file", error))?;
@@ -938,9 +957,9 @@ async fn write_file(
             ));
         }
     }
-    let handle = get_file_handle(&parent, &name, true).await?;
-    write_file_to_handle(&handle, content).await?;
-    file_version(&file_from_directory(&parent, &name).await?)
+    let handle = get_file_handle(&parent, &name, expected.is_none()).await?;
+    write_file_to_handle(&handle, content, None).await?;
+    file_version(&file_from_handle(&handle).await?)
 }
 
 pub(crate) async fn write_project_entry(
@@ -953,7 +972,7 @@ pub(crate) async fn write_project_entry(
     while let Some(name) = parts.next() {
         if let (None, Some(content)) = (parts.peek(), content) {
             let handle = get_file_handle(&directory, name, true).await?;
-            return write_file_to_handle(&handle, content).await;
+            return write_file_to_handle(&handle, content, None).await;
         }
         directory = get_directory_handle(&directory, name, true).await?;
     }
@@ -963,6 +982,7 @@ pub(crate) async fn write_project_entry(
 async fn write_file_to_handle(
     handle: &FileSystemFileHandle,
     content: &[u8],
+    baseline: Option<&TextFile>,
 ) -> WorkspaceResult<()> {
     let opening = handle
         .unchecked_ref::<WritableFileHandle>()
@@ -986,6 +1006,22 @@ async fn write_file_to_handle(
         JsFuture::from(write)
             .await
             .map_err(|error| browser_error("Could not write the file", error))?;
+        // The stream writes to a swap file until close. Millisecond timestamps
+        // alone cannot distinguish rapid edits of the same byte length.
+        if let Some(baseline) = baseline {
+            let current = file_from_handle(handle).await?;
+            if file_version(&current)? != baseline.version
+                || read_binary_file(current, baseline.version.length)
+                    .await?
+                    .content
+                    != baseline.content.as_bytes()
+            {
+                return Err(WorkspaceError::new(
+                    ErrorCode::Conflict,
+                    "The file changed since it was opened. Your edits are still in the editor.",
+                ));
+            }
+        }
         JsFuture::from(writable.unchecked_ref::<WritableStream>().close())
             .await
             .map_err(|error| browser_error("Could not finish writing the file", error))

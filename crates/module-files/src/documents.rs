@@ -301,7 +301,7 @@ impl FilesController {
     }
 }
 
-/// Applies editor byte-range edits to the matching text document.
+/// Applies CodeMirror UTF-16 changes to the matching text document.
 pub fn apply_document_edits(
     path: &str,
     edits: &[EditorEdit],
@@ -312,11 +312,11 @@ pub fn apply_document_edits(
         .iter_mut()
         .find(|document| document.path() == path)
     {
-        let edits = edits
-            .iter()
-            .map(|edit| (edit.start, edit.end, edit.text.clone()))
-            .collect::<Vec<_>>();
-        buffer.apply_edits(&edits);
+        buffer.apply_transaction(
+            edits
+                .iter()
+                .map(|edit| (edit.start, edit.end, edit.text.as_str())),
+        );
     }
 }
 

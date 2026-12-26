@@ -52,6 +52,25 @@ fn atomic_write_detects_external_version_conflicts() {
 }
 
 #[test]
+fn staged_writes_cannot_both_commit_against_one_version() {
+    let directory = tempdir().unwrap();
+    let file = directory.path().join("notes.txt");
+    fs::write(&file, "base").unwrap();
+    let original = super::version_from_metadata(&file.metadata().unwrap()).unwrap();
+    let stage = |text: &str| {
+        let temporary = tempfile::NamedTempFile::new_in(directory.path()).unwrap();
+        fs::write(temporary.path(), text).unwrap();
+        temporary
+    };
+    let first = stage("first");
+    let second = stage("second");
+    super::commit_file(first, &file, Some(&original)).unwrap();
+    let error = super::commit_file(second, &file, Some(&original)).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert_eq!(fs::read_to_string(file).unwrap(), "first");
+}
+
+#[test]
 fn atomic_write_replaces_content_and_advances_the_version() {
     let directory = tempdir().unwrap();
     let file = directory.path().join("notes.txt");

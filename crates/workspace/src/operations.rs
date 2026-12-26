@@ -80,6 +80,20 @@ pub trait WorkspaceFiles: Send + Sync {
         max_bytes: u64,
     ) -> WorkspaceResult<FileVersion>;
 
+    /// Save an editor buffer against its disk baseline. Adapters with coarse
+    /// timestamps can also compare the original bytes before committing.
+    async fn save_text(
+        &self,
+        workspace: &WorkspaceRecord,
+        path: &RelativePath,
+        content: &str,
+        baseline: &TextFile,
+        max_bytes: u64,
+    ) -> WorkspaceResult<FileVersion> {
+        self.write_text(workspace, path, content, Some(&baseline.version), max_bytes)
+            .await
+    }
+
     async fn write_binary(
         &self,
         workspace: &WorkspaceRecord,

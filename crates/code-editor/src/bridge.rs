@@ -292,41 +292,12 @@ pub(super) fn InteractiveCodeEditor(editor_props: CodeEditorProps) -> Element {
 }
 
 fn apply_editor_edits(value: &mut String, edits: &[EditorEdit]) -> bool {
-    let mut normalized = Vec::with_capacity(edits.len());
-    for edit in edits {
-        let Some(start) = utf16_offset_to_byte(value, edit.start) else {
-            return false;
-        };
-        let Some(end) = utf16_offset_to_byte(value, edit.end) else {
-            return false;
-        };
-        if start > end {
-            return false;
-        }
-        normalized.push((start, end, edit.text.as_str()));
-    }
-    normalized.sort_unstable_by(|left, right| right.0.cmp(&left.0).then(right.1.cmp(&left.1)));
-    if !normalized.windows(2).all(|pair| pair[0].0 >= pair[1].1) {
-        return false;
-    }
-    for (start, end, text) in normalized {
-        value.replace_range(start..end, text);
-    }
-    true
-}
-
-fn utf16_offset_to_byte(value: &str, target: usize) -> Option<usize> {
-    let mut utf16_offset = 0;
-    for (byte_offset, character) in value.char_indices() {
-        if utf16_offset == target {
-            return Some(byte_offset);
-        }
-        utf16_offset += character.len_utf16();
-        if utf16_offset > target {
-            return None;
-        }
-    }
-    (utf16_offset == target).then_some(value.len())
+    syntaxis_editor::apply_editor_transaction(
+        value,
+        edits
+            .iter()
+            .map(|edit| (edit.start, edit.end, edit.text.as_str())),
+    )
 }
 
 #[cfg(test)]
