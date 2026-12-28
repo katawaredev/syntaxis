@@ -67,9 +67,16 @@ impl FilesUiState {
         active_reference: Option<String>,
         dirty_documents: usize,
     ) {
-        self.active_path.set(active_path);
-        self.active_reference.set(active_reference);
-        self.dirty_documents.set(dirty_documents);
+        // Cursor movement should not invalidate the shell's unload guard.
+        if *self.active_path.peek() != active_path {
+            self.active_path.set(active_path);
+        }
+        if *self.active_reference.peek() != active_reference {
+            self.active_reference.set(active_reference);
+        }
+        if *self.dirty_documents.peek() != dirty_documents {
+            self.dirty_documents.set(dirty_documents);
+        }
     }
 
     /// Clears observable Files state and notifies the private controller to reset.

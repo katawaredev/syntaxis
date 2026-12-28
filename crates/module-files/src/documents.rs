@@ -274,13 +274,20 @@ impl FilesController {
         else {
             return None;
         };
-        let selection = (self.editor_selection)();
+        let selection = self.editor_selection.read();
         Some(format_file_reference(
             &path,
             &buffer.contents,
             selection.start,
             selection.end,
         ))
+    }
+
+    /// Check the live buffers during route teardown, before UI effects necessarily run.
+    pub fn needs_retention(self) -> bool {
+        self.documents.peek().iter().any(|document| {
+            matches!(document, OpenDocument::Text(buffer) if buffer.is_dirty() || buffer.has_pending_save())
+        })
     }
 
     pub fn reset(mut self) {
@@ -493,6 +500,21 @@ mod tests {
             repaired_active_path(Some("missing.bin"), &[]),
             ActivePathRepair::Replace(None)
         );
+    }
+
+    #[test]
+    fn closing_the_early_tab_during_restore_keeps_it_closed() {
+        let session = FileSession {
+            tabs: vec!["early.txt".into(), "later.txt".into()],
+            active: Some("early.txt".into()),
+        };
+        let later = OpenDocument::Large {
+            path: "later.txt".into(),
+            size: 42,
+        };
+        let merged = merge_restored_documents(session, vec![later], Vec::new());
+        assert_eq!(merged.active_path.as_deref(), Some("later.txt"));
+        assert_eq!(merged.documents.len(), 1);
     }
 
     #[test]

@@ -100,31 +100,6 @@ pub(super) fn MobileTabs(
     }
 }
 
-pub(super) fn format_editor_reference(
-    path: &str,
-    source: &str,
-    selection: &EditorSelection,
-) -> String {
-    let start = char_boundary_at_or_before(source, selection.start.min(source.len()));
-    let end = char_boundary_at_or_before(source, selection.end.min(source.len()));
-    let (start, end) = if start <= end {
-        (start, end)
-    } else {
-        (end, start)
-    };
-    let (start_line, start_column) = line_column_at(source, start);
-    if start == end {
-        return format!("{path}:{start_line}:{start_column}");
-    }
-
-    let (end_line, end_column) = line_column_at(source, end);
-    if start_line == end_line {
-        format!("{path}:{start_line}:{start_column}-{end_column}")
-    } else {
-        format!("{path}:{start_line}:{start_column}-{end_line}:{end_column}")
-    }
-}
-
 pub(super) fn copy_editor_reference(
     files: crate::FilesPorts,
     reference: String,
@@ -153,25 +128,6 @@ pub(super) fn text_document_contents(
         OpenDocument::Text(buffer) if buffer.path == path => Some(buffer.contents.clone()),
         _ => None,
     })
-}
-
-fn char_boundary_at_or_before(source: &str, mut offset: usize) -> usize {
-    while !source.is_char_boundary(offset) {
-        offset -= 1;
-    }
-    offset
-}
-
-fn line_column_at(source: &str, offset: usize) -> (usize, usize) {
-    let before = &source[..offset];
-    let line = before.bytes().filter(|byte| *byte == b'\n').count() + 1;
-    let column = before
-        .rsplit_once('\n')
-        .map_or(before, |(_, current_line)| current_line)
-        .chars()
-        .count()
-        + 1;
-    (line, column)
 }
 
 #[derive(Clone, Copy)]
@@ -237,7 +193,10 @@ pub(super) fn issue_command(
 #[cfg(test)]
 mod tests {
     use super::EditorSelection;
-    use super::format_editor_reference;
+
+    fn format_editor_reference(path: &str, source: &str, selection: &EditorSelection) -> String {
+        crate::format_file_reference(path, source, selection.start, selection.end)
+    }
 
     #[test]
     fn file_reference_formats_cursor_and_single_line_selection() {

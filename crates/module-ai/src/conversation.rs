@@ -2,12 +2,12 @@
 
 use dioxus::prelude::*;
 
-use crate::{AiActivity, AiConversation, AiEvent, AiMessage, AiMessageStatus, AiRole};
+use crate::{AiActivity, AiConversation, AiEvent, AiMessage, AiMessageStatus, AiRole, AiTurnState};
 
 pub(crate) async fn watch_ai_conversation(
     port: &dyn crate::AiConversationPort,
     workspace: &syntaxis_workspace::WorkspaceRecord,
-    conversation: Signal<AiConversation>,
+    mut conversation: Signal<AiConversation>,
     mut pending: Signal<bool>,
     mut error: Signal<Option<String>>,
     list_refresh: Signal<u64>,
@@ -34,6 +34,7 @@ pub(crate) async fn watch_ai_conversation(
         }
         Err(problem) => {
             if conversation.peek().id == conversation_id {
+                conversation.write().turn_state = AiTurnState::Disconnected;
                 error.set(Some(problem.message));
                 pending.set(false);
             }
@@ -71,13 +72,18 @@ pub(crate) async fn consume_ai_events(
                 }
             }
             Ok(None) => {
-                finish_inflight(&mut conversation.write(), AiMessageStatus::Stopped);
+                let mut chat = conversation.write();
+                if chat.running || chat.turn_state == AiTurnState::Working {
+                    chat.turn_state = AiTurnState::Disconnected;
+                } else {
+                    finish_inflight(&mut chat, AiMessageStatus::Stopped);
+                }
                 *list_refresh.write() += 1;
                 break;
             }
             Err(problem) => {
                 conversation.with_mut(|conversation| {
-                    finish_inflight(conversation, AiMessageStatus::Failed);
+                    conversation.turn_state = AiTurnState::Disconnected;
                     conversation.status_message.clone_from(&problem.message);
                 });
                 error.set(Some(problem.message));
@@ -207,6 +213,16 @@ pub fn apply_event_to_conversation(conversation: &mut AiConversation, event: &Ai
                 conversation.item_order.push(message.id.clone());
             }
         }
+        AiEvent::TurnEnded { state, message } => {
+            conversation.turn_state = *state;
+            conversation.status_message.clone_from(message);
+            let status = if *state == AiTurnState::Failed {
+                AiMessageStatus::Failed
+            } else {
+                AiMessageStatus::Stopped
+            };
+            finish_inflight(conversation, status);
+        }
         AiEvent::SessionUsage(usage) => conversation.usage = Some(usage.clone()),
         AiEvent::UsageUpdated {
             input_tokens,
@@ -274,6 +290,7 @@ pub fn apply_event_to_conversation(conversation: &mut AiConversation, event: &Ai
             message,
             pending_messages,
         } => {
+            conversation.turn_state = if *running { AiTurnState::Working } else { AiTurnState::Completed };
             conversation.running = *running;
             conversation.status_message.clone_from(message);
             conversation.pending_messages = *pending_messages;
@@ -302,6 +319,7 @@ pub fn apply_event_to_conversation(conversation: &mut AiConversation, event: &Ai
             conversation.requested_composer_text = Some(text.clone());
         }
         AiEvent::Failed { message } => {
+            conversation.turn_state = AiTurnState::Failed;
             finish_inflight(conversation, AiMessageStatus::Failed);
             conversation.status_message.clone_from(message);
             let id = format!("failure-{}", conversation.item_order.len());

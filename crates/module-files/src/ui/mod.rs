@@ -78,7 +78,7 @@ use documents::{
 };
 use editor_pane::{EditorPane, EditorPaneState};
 use editor_ui::{
-    EditorShortcutState, MobileTabs, copy_editor_reference, format_editor_reference,
+    EditorShortcutState, MobileTabs, copy_editor_reference,
     handle_editor_shortcut, issue_command, render_tab, text_document_contents,
 };
 use explorer::{Explorer, ExplorerView, expand_directory};
@@ -351,7 +351,9 @@ fn WorkspaceFiles(
             return;
         };
         if active_path().as_deref() != Some(&path)
-            || text_document_contents(&path, documents).is_none()
+            || !documents.read().iter().any(|document| {
+                matches!(document, OpenDocument::Text(buffer) if buffer.path == path)
+            })
         {
             return;
         }
@@ -446,12 +448,13 @@ fn WorkspaceFiles(
     let active_csv = active_buffer
         .as_ref()
         .is_some_and(|buffer| is_csv(&buffer.path));
-    let showing_preview = diff().is_none()
+    let showing_diff = diff.read().is_some();
+    let showing_preview = !showing_diff
         && ((active_markdown && markdown_preview())
             || (active_html && html_preview())
             || (active_svg && svg_preview())
             || (active_csv && csv_preview()));
-    let editor_interactive = diff().is_none() && !showing_preview;
+    let editor_interactive = !showing_diff && !showing_preview;
     let active_changed = active_path().and_then(|path| {
         git_status.read().as_ref().and_then(|status| {
             status
@@ -480,14 +483,6 @@ fn WorkspaceFiles(
     } else {
         None
     };
-    let active_reference = active_document
-        .as_ref()
-        .and_then(|document| match document {
-            ActiveDocumentView::Text { path, contents, .. } => {
-                Some(format_editor_reference(path, contents, &editor_selection()))
-            }
-            _ => None,
-        });
     let active_language_services = active_buffer.as_ref().map_or_else(Vec::new, |buffer| {
         let language_id = language_slug_for_path(&buffer.path);
         let Some(workspace) = workspace() else {
@@ -726,7 +721,7 @@ fn WorkspaceFiles(
                         },
                     }
                     div { class: "flex items-center gap-1",
-                        if diff().is_none() && active_markdown {
+                        if !showing_diff && active_markdown {
                             IconButton {
                                 label: if markdown_preview() { "Show Markdown source" } else { "Show Markdown preview" },
                                 icon: if markdown_preview() { AppIcon::Code } else { AppIcon::Eye },
@@ -736,7 +731,7 @@ fn WorkspaceFiles(
                                     search_panel.set(false);
                                 },
                             }
-                        } else if diff().is_none() && active_html {
+                        } else if !showing_diff && active_html {
                             IconButton {
                                 label: if html_preview() { "Show HTML source" } else { "Show HTML preview" },
                                 icon: if html_preview() { AppIcon::Code } else { AppIcon::Eye },
@@ -746,7 +741,7 @@ fn WorkspaceFiles(
                                     search_panel.set(false);
                                 },
                             }
-                        } else if diff().is_none() && active_svg {
+                        } else if !showing_diff && active_svg {
                             IconButton {
                                 label: if svg_preview() { "Show SVG source" } else { "Show SVG preview" },
                                 icon: if svg_preview() { AppIcon::Code } else { AppIcon::Eye },
@@ -756,7 +751,7 @@ fn WorkspaceFiles(
                                     search_panel.set(false);
                                 },
                             }
-                        } else if diff().is_none() && active_csv {
+                        } else if !showing_diff && active_csv {
                             IconButton {
                                 label: if csv_preview() { "Show CSV source" } else { "Show CSV preview" },
                                 icon: if csv_preview() { AppIcon::Code } else { AppIcon::Eye },
@@ -832,9 +827,9 @@ fn WorkspaceFiles(
                                     index: 4,
                                     icon: AppIcon::Copy,
                                     label: "Copy Reference",
-                                    disabled: active_reference.is_none() || !clipboard_available,
+                                    disabled: active_buffer.is_none() || !clipboard_available,
                                     onclick: move |()| {
-                                        if let Some(reference) = active_reference.clone() {
+                                        if let Some(reference) = session.active_reference() {
                                             copy_editor_reference(
                                                 copy_reference_files.clone(),
                                                 reference,
@@ -974,8 +969,8 @@ fn WorkspaceFiles(
                                 EditorMenuItem {
                                     index: 15,
                                     icon: AppIcon::FileDiff,
-                                    label: if diff().is_some() { "Hide Changes" } else { "View Changes" },
-                                    disabled: diff().is_none() && active_diff_kind.is_none(),
+                                    label: if showing_diff { "Hide Changes" } else { "View Changes" },
+                                    disabled: !showing_diff && active_diff_kind.is_none(),
                                     onclick: move |()| toggle_diff(
                                         diff_files.clone(),
                                         workspace(),

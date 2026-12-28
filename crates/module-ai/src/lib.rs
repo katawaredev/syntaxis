@@ -18,7 +18,7 @@ pub use models::{
     AiMessage, AiMessageStatus, AiModel, AiModelCost, AiModelPreferences, AiPrompt,
     AiPromptDelivery, AiPromptTemplate, AiProviderAccount, AiProviderAuthKind,
     AiProviderAuthMethod, AiProviderSettings, AiResourceScope, AiRole, AiSkill, AiSkillCatalogView,
-    AiSkillSearchPage, AiSkillSearchResult, AiThinkingLevel, AiUsage,
+    AiSkillSearchPage, AiSkillSearchResult, AiThinkingLevel, AiTurnState, AiUsage,
 };
 pub use ports::{
     AiClientEventStream, AiClientPort, AiConversationPort, AiEventStream, AiExtensionsPort,

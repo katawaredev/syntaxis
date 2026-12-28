@@ -267,7 +267,10 @@ export class GuestPi {
         (error) => {
           if (this.sessions.get(session.snapshot?.id) === session)
             this.sessions.delete(session.snapshot.id);
-          if (session.busy) this.publish(session, { type: "failed", message: error.message });
+          if (session.busy) {
+            this.publish(session, { type: "failed", message: error.message });
+            this.notification(session, "failed", "Pi stopped unexpectedly. Open the chat for details.");
+          }
           this.end(session);
         },
       );
@@ -316,6 +319,8 @@ export class GuestPi {
     session.finishing = true;
     try {
       const state = await this.refresh(session);
+      state.turn_state = aborted ? "interrupted" : session.failure ? "failed" : "completed";
+      if (aborted) state.status_message = "Response interrupted";
       this.publish(session, { type: "conversation_updated", ...state });
       if (session.failure && !aborted)
         this.publish(session, { type: "failed", message: session.failure });
@@ -420,10 +425,18 @@ export class GuestPi {
 
   subscribe(session, listener) {
     if (!session.busy) {
+      // A turn may have settled between opening the chat and subscribing.
+      listener({ type: "conversation_updated", ...session.snapshot, running: false });
       listener(null);
       return () => {};
     }
-    listener({ type: "conversation_updated", ...session.snapshot, running: true });
+    listener({
+      type: "conversation_updated",
+      ...session.snapshot,
+      running: true,
+      turn_state: "working",
+      status_message: "Working",
+    });
     for (const event of session.events) listener(event);
     session.listeners.add(listener);
     return () => session.listeners.delete(listener);

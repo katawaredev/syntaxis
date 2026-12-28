@@ -55,7 +55,7 @@ impl RetainedWorkspaces {
     /// Clears a project that was left without unsaved edits.
     pub(crate) fn leave(self, slug: &str) {
         if let Some(state) = self.entries.peek().get(slug).copied()
-            && !state.files_ui.peek_has_dirty()
+            && !state.files_controller.needs_retention()
         {
             Self::clear(&state);
         }

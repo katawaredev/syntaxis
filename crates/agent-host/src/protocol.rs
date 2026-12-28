@@ -32,20 +32,26 @@ pub(super) fn handle_pi_record(
             }
         }
         "agent_settled" => {
+            let aborted = record.get("aborted").and_then(Value::as_bool) == Some(true);
+            let (message, outcome) = if aborted {
+                (syntaxis_agent::INTERRUPTED_TURN, ItemStatus::Stopped)
+            } else {
+                ("Ready", ItemStatus::Complete)
+            };
             let mut guard = lock(state);
-            let finalized = finalize_current_assistant(&mut guard, ItemStatus::Complete);
+            let finalized = finalize_current_assistant(&mut guard, outcome);
             guard.snapshot.pending_messages = 0;
             guard.snapshot.steering_queue.clear();
             guard.snapshot.follow_up_queue.clear();
             guard.snapshot.status = AgentStatus::Ready;
-            guard.snapshot.status_message = "Ready".into();
+            guard.snapshot.status_message = message.into();
             drop(guard);
             if let Some(item) = finalized {
                 let _ = events.send(ServerMessage::ItemUpdated { item });
             }
             let _ = events.send(ServerMessage::Status {
                 status: AgentStatus::Ready,
-                message: "Ready".into(),
+                message: message.into(),
                 pending_messages: 0,
             });
             for command in ["get_session_stats", "get_fork_messages"] {

@@ -99,26 +99,19 @@ pub(super) fn restore_documents(
         if let Some(path) = active.as_ref()
             && let Some(document) = load_restored_document(&files, &workspace, &configs, path).await
         {
-            restored_documents.push(document.clone());
             if documents.peek().is_empty() {
+                // The live tab now owns this buffer. A duplicate snapshot would
+                // reopen it if the user closed it while other tabs were loading.
                 documents.set(vec![document]);
                 active_path.set(Some(path.clone()));
+            } else {
+                restored_documents.push(document);
             }
         }
 
-        let remaining = session
-            .tabs
-            .iter()
-            .filter(|path| Some(*path) != active.as_ref())
-            .cloned()
-            .collect::<Vec<_>>();
+        let remaining = session.tabs.iter().filter(|path| Some(*path) != active.as_ref());
         let additional_documents = stream::iter(remaining)
-            .map(|path| {
-                let files = files.clone();
-                let workspace = workspace.clone();
-                let configs = configs.clone();
-                async move { load_restored_document(&files, &workspace, &configs, &path).await }
-            })
+            .map(|path| load_restored_document(&files, &workspace, &configs, path))
             .buffered(4)
             .filter_map(|document| async move { document })
             .collect::<Vec<_>>()

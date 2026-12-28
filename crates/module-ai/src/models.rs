@@ -62,8 +62,23 @@ pub struct AiConversationMatch {
     pub match_count: usize,
 }
 
+/// Outcome of the current turn, independent of whether the Pi process is alive.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AiTurnState {
+    #[default]
+    Idle,
+    Working,
+    Completed,
+    Interrupted,
+    Failed,
+    Disconnected,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct AiConversation {
+    #[serde(default)]
+    pub turn_state: AiTurnState,
     pub id: String,
     pub title: String,
     pub messages: Vec<AiMessage>,
@@ -521,6 +536,10 @@ pub enum AiEvent {
         duration_ms: Option<u64>,
     },
     ActivityUpdated(AiActivity),
+    TurnEnded {
+        state: AiTurnState,
+        message: String,
+    },
     SessionUsage(AiUsage),
     UsageUpdated {
         input_tokens: u64,

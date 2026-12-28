@@ -139,7 +139,34 @@
   display: none;
 }
 
-/* Retain all rows and native scrolling while deferring off-screen layout/paint. */
+.ai-provider-heading {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 4px 10px;
+  background: var(--popover);
+  color: var(--muted-foreground);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.ai-provider-heading[aria-expanded="false"] svg {
+  transform: rotate(-90deg);
+}
+
+.ai-provider-heading:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+/* Defer layout and paint for expanded rows outside the viewport. */
 .ai-model-row {
   content-visibility: auto;
   contain-intrinsic-size: auto 48px;
@@ -194,12 +221,16 @@
     overflow: visible;
   }
 
-  .ai-model-picker-list button:first-child {
+  .ai-provider-heading {
+    top: 53px;
+  }
+
+  .ai-model-row > button:first-child {
     grid-template-columns: minmax(0, 1fr);
     gap: 4px;
   }
 
-  .ai-model-picker-list button:first-child > strong {
+  .ai-model-row > button:first-child > strong {
     text-align: left;
   }
 }

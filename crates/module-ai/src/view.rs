@@ -28,8 +28,11 @@ use crate::{
     AiGeneralSetting, AiGeneralSettingKind, AiImageAttachment, AiManagedFeature, AiMessage,
     AiMessageStatus, AiModel, AiModelPreferences, AiPorts, AiPrompt, AiPromptTemplate,
     AiProviderSettings, AiResourceScope, AiRole, AiSkill, AiSkillCatalogView, AiSkillSearchResult,
-    AiThinkingLevel,
 };
+
+mod model_catalog;
+mod progress;
+use model_catalog::ModelCatalog;
 
 const AI_CHAT_CSS: Asset = asset!("/assets/chat.css");
 const AI_CHAT_SCRIPT: Asset = asset!("/assets/ai-chat.js");
@@ -82,6 +85,8 @@ pub fn AiView(
     let mut mobile_sidebar_open = use_signal(|| false);
     let mut search_open = use_signal(|| false);
     let mut conversation_query = use_signal(String::new);
+    // The model picker remounts on chat switches; browsing preferences should not.
+    let collapsed_providers = use_signal(std::collections::BTreeSet::<String>::new);
     let mut attachments = use_signal(Vec::<AiImageAttachment>::new);
     let mut rename_target = use_signal(|| None::<AiConversationSummary>);
     let mut rename_value = use_signal(String::new);
@@ -468,7 +473,8 @@ pub fn AiView(
         let edit = editing_message();
         if conversation_loading()
             || (text.is_empty() && images.is_empty())
-            || conversation().id.is_empty()
+            || conversation.peek().id.is_empty()
+            || conversation.peek().turn_state == crate::AiTurnState::Disconnected
         {
             return;
         }
@@ -582,6 +588,7 @@ pub fn AiView(
             } else {
                 conversation_id
             };
+            conversation.write().turn_state = crate::AiTurnState::Working;
             match port
                 .send(
                     &workspace,
@@ -608,6 +615,11 @@ pub fn AiView(
                 }
                 Err(problem) => {
                     if conversation.peek().id == conversation_id {
+                        conversation.write().turn_state = if problem.code == syntaxis_app_contracts::AppErrorCode::Offline {
+                            crate::AiTurnState::Disconnected
+                        } else {
+                            crate::AiTurnState::Failed
+                        };
                         error.set(Some(problem.message));
                         pending.set(false);
                     }
@@ -628,6 +640,7 @@ pub fn AiView(
                 .any(|model| &model.id == selected && model.supports_images)
         });
     let can_submit = !conversation_loading()
+        && conversation.read().turn_state != crate::AiTurnState::Disconnected
         && !active_conversation_id().is_empty()
         && (!prompt().trim().is_empty() || !attachments().is_empty())
         && (attachments().is_empty() || accepts_images);
@@ -691,6 +704,52 @@ pub fn AiView(
         mention_index.set(0);
     });
 
+    let create_port = ports.conversation().cloned();
+    let create_workspace = workspace.clone();
+    let new_chat_disabled =
+        create_port.is_none() || pending() || session_action_busy() || conversation_loading();
+    let new_chat = EventHandler::new(move |_: MouseEvent| {
+        if *pending.peek() || *session_action_busy.peek() || *conversation_loading.peek() {
+            return;
+        }
+        let Some(port) = create_port.clone() else {
+            return;
+        };
+        let workspace = create_workspace.clone();
+        if let Some(task) = conversation_task.write().take() {
+            task.cancel();
+        }
+        conversation_loading.set(true);
+        error.set(None);
+        notice.set(None);
+        let task = spawn(async move {
+            let result = port.create(&workspace).await;
+            conversation_loading.set(false);
+            *list_refresh.write() += 1;
+            match result {
+                Ok(created) => {
+                    conversation_load_error.set(None);
+                    conversation.set(created);
+                    visible_items.set(150);
+                    mobile_sidebar_open.set(false);
+                    conversation_query.set(String::new());
+                    search_open.set(false);
+                    watch_ai_conversation(
+                        port.as_ref(),
+                        &workspace,
+                        conversation,
+                        pending,
+                        error,
+                        list_refresh,
+                    )
+                    .await;
+                }
+                Err(problem) => error.set(Some(problem.message)),
+            }
+        });
+        conversation_task.set(Some(task));
+    });
+
     // Search, history rows, and browser Back/Forward all use the same loading path.
     let open_workspace_id = workspace.id.clone();
     let select_conversation = EventHandler::new(move |conversation_id: Option<String>| {
@@ -728,39 +787,8 @@ pub fn AiView(
                                 Button {
                                     label: "New chat",
                                     kind: ButtonKind::Primary,
-                                    disabled: pending() || session_action_busy() || conversation_loading(),
-                                    onclick: {
-                                        let port = ports.conversation().cloned();
-                                        let workspace = workspace.clone();
-                                        move |_| {
-                                            let Some(port) = port.clone() else { return; };
-                                            let workspace = workspace.clone();
-                                            if let Some(task) = conversation_task.write().take() {
-                                                task.cancel();
-                                            }
-                                            conversation_loading.set(true);
-                                            conversation_load_error.set(None);
-                                            error.set(None);
-                                            notice.set(None);
-                                            let task = spawn(async move {
-                                                match port.create(&workspace).await {
-                                                    Ok(created) => {
-                                                        conversation.set(created);
-                                                        mobile_sidebar_open.set(false);
-                                                        conversation_loading.set(false);
-                                                        *list_refresh.write() += 1;
-                                                        watch_ai_conversation(port.as_ref(), &workspace, conversation, pending, error, list_refresh).await;
-                                                    }
-                                                    Err(problem) => {
-                                                        error.set(Some(problem.message));
-                                                        *list_refresh.write() += 1;
-                                                    },
-                                                }
-                                                conversation_loading.set(false);
-                                            });
-                                            conversation_task.set(Some(task));
-                                        }
-                                    },
+                                    disabled: new_chat_disabled,
+                                    onclick: new_chat,
                                 }
                             }
                             IconButton {
@@ -937,6 +965,7 @@ pub fn AiView(
                             key: "{active_conversation_id}",
                             workspace: workspace.clone(),
                             models: available_models,
+                            collapsed_providers,
                             conversation,
                             disabled: pending() || conversation_loading(),
                             error,
@@ -971,12 +1000,15 @@ pub fn AiView(
                             div { class: "mx-auto flex min-h-full w-full max-w-2xl flex-col items-center justify-center px-3 py-8 text-center",
                                 h2 { class: "text-lg font-semibold tracking-tight text-foreground", "Conversation unavailable" }
                                 p { class: "mt-1.5 max-w-sm text-xs leading-relaxed text-muted-foreground", "{problem}" }
-                                p { class: "mt-1 text-[10px] text-muted-foreground", "Choose another chat or start a new one." }
+                                if ports.conversation().is_some() {
+                                    div { class: "mt-4", Button { label: "New chat", kind: ButtonKind::Primary, disabled: new_chat_disabled, onclick: new_chat } }
+                                }
                             }
                         } else if active_conversation_id().is_empty() {
                             div { class: "mx-auto flex min-h-full w-full max-w-2xl flex-col items-center justify-center px-3 py-8 text-center",
                                 h2 { class: "text-lg font-semibold tracking-tight text-foreground", "No chats yet" }
-                                p { class: "mt-1.5 max-w-sm text-xs leading-relaxed text-muted-foreground", "Press New chat to start a conversation, or open Settings to configure your assistant." }
+                                p { class: "mt-1.5 mb-4 max-w-sm text-xs leading-relaxed text-muted-foreground", "Start a conversation about this workspace." }
+                                Button { label: "New chat", kind: ButtonKind::Primary, disabled: new_chat_disabled, onclick: new_chat }
                             }
                         } else if conversation.read().messages.is_empty() && conversation.read().activity.is_empty() {
                             div { class: "mx-auto flex min-h-full w-full max-w-2xl flex-col items-center justify-center px-3 py-8 text-center",
@@ -1059,11 +1091,48 @@ pub fn AiView(
                                     OrderedConversationItem::Activity(activity) => rsx! { ConversationActivity { key: "{activity_id(&activity)}", item: activity } },
                                 }
                             }
-                            if pending() { p { class: "text-xs text-muted-foreground", "Waiting for the provider…" } }
+
                         }
                     }
                 }
                 if !active_conversation_id().is_empty() {
+                if !conversation_loading() && conversation_load_error.read().is_none() {
+                    progress::TurnProgress {
+                        key: "{active_conversation_id}",
+                        conversation, pending: pending(),
+                        can_continue: prompt.read().is_empty() && attachments.read().is_empty() && editing_message.read().is_none(),
+                        on_continue: move |()| {
+                            if *pending.peek() || !prompt.peek().is_empty() || !attachments.peek().is_empty() || editing_message.peek().is_some() { return; }
+                            prompt.set("Continue from the last step. Check what already ran before repeating any action, then report the outcome.".into());
+                            submit.call(crate::AiPromptDelivery::Prompt);
+                        },
+                        on_reconnect: {
+                            let port = ports.conversation().cloned();
+                            let workspace = workspace.clone();
+                            move |()| {
+                                let Some(port) = port.clone() else { return; };
+                                if *conversation_loading.peek() || *pending.peek() { return; }
+                                let id = conversation.peek().id.clone();
+                                let workspace = workspace.clone();
+                                conversation_loading.set(true);
+                                error.set(None);
+                                let task = spawn(async move {
+                                    let result = port.open(&workspace, &id).await;
+                                    if conversation.peek().id != id { return; }
+                                    conversation_loading.set(false);
+                                    match result {
+                                        Ok(snapshot) => {
+                                            conversation.set(snapshot);
+                                            watch_ai_conversation(port.as_ref(), &workspace, conversation, pending, error, list_refresh).await;
+                                        }
+                                        Err(problem) => error.set(Some(problem.message)),
+                                    }
+                                });
+                                conversation_task.set(Some(task));
+                            }
+                        },
+                    }
+                }
                 form { class: "bg-card px-2.5 pt-1 pb-[max(0.65rem,env(safe-area-inset-bottom))]", onsubmit: move |event| { event.prevent_default(); submit.call(if pending() { crate::AiPromptDelivery::Steer } else { crate::AiPromptDelivery::Prompt }); },
                     div { class: "relative mx-auto max-w-3xl rounded-2xl border border-input bg-card shadow-[0_8px_30px_#0002] focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/20",
                         ExtensionWidgets { widgets: conversation.read().extension_widgets.clone(), placement: "aboveEditor" }
@@ -1269,6 +1338,7 @@ pub fn AiView(
                                 let workspace = workspace.clone();
                                 let conversation_id = conversation().id;
                                 let instructions = compact_instructions().trim().to_owned();
+                                conversation.write().turn_state = crate::AiTurnState::Working;
                                 pending.set(true);
                                 let task = spawn(async move {
                                     match port.compact(&workspace, &conversation_id, (!instructions.is_empty()).then_some(instructions)).await {
@@ -1278,6 +1348,7 @@ pub fn AiView(
                                         }
                                         Err(problem) => {
                                             if conversation.peek().id == conversation_id {
+                                                conversation.write().turn_state = crate::AiTurnState::Failed;
                                                 error.set(Some(problem.message));
                                                 pending.set(false);
                                             }
@@ -1550,6 +1621,7 @@ fn ExtensionWidgets(widgets: Vec<AiExtensionWidget>, placement: String) -> Eleme
 fn AiModelPicker(
     workspace: WorkspaceRecord,
     models: Vec<AiModel>,
+    collapsed_providers: Signal<std::collections::BTreeSet<String>>,
     mut conversation: Signal<AiConversation>,
     disabled: bool,
     mut error: Signal<Option<String>>,
@@ -1571,7 +1643,7 @@ fn AiModelPicker(
             return;
         };
         let workspace = refresh_workspace.clone();
-        let conversation_id = conversation().id;
+        let conversation_id = conversation.peek().id.clone();
         refreshing.set(true);
         refresh_attempted.set(true);
         refresh_error.set(None);
@@ -1594,6 +1666,7 @@ fn AiModelPicker(
     let mut query = use_signal(String::new);
     let mut preferences = use_signal(AiModelPreferences::default);
     let mut synced_signature = use_signal(String::new);
+    let favourite_revision = use_signal(|| 0_u64);
     let model_keys = models
         .iter()
         .map(|model| model.id.clone())
@@ -1616,6 +1689,7 @@ fn AiModelPicker(
         let available = model_keys.clone();
         let selected = selected_for_sync.clone();
         let conversation_id = sync_chat.clone();
+        let revision = *favourite_revision.peek();
         spawn(async move {
             let result = port.sync_preferences(&workspace, available).await;
             if conversation.peek().id != conversation_id {
@@ -1626,7 +1700,11 @@ fn AiModelPicker(
                     let restored = selected
                         .as_ref()
                         .and_then(|model_id| synced.efforts.get(model_id).copied());
-                    preferences.set(synced);
+                    if revision == *favourite_revision.peek() {
+                        preferences.set(synced);
+                    } else {
+                        preferences.write().efforts = synced.efforts;
+                    }
                     if let Some(level) = restored
                         && conversation.peek().selected_model_id == selected
                         && conversation.peek().thinking_level != level
@@ -1682,21 +1760,16 @@ fn AiModelPicker(
         },
     );
     let selected_id = selected.as_ref().map(|model| model.id.clone());
-    let favourite_ids = preferences().favourites;
-    let mut filtered = filter_ai_models(models, &query());
-    // Keep favourites first without limiting the available catalog.
-    filtered.sort_by_key(|model| !favourite_ids.contains(&model.id));
-    let favourites = favourite_ids
-        .iter()
-        .filter_map(|id| filtered.iter().find(|model| model.id == *id).cloned())
-        .filter(|model| Some(&model.id) != selected_id.as_ref())
-        .collect::<Vec<_>>();
-    let groups = group_ai_models(
-        filtered
-            .into_iter()
-            .filter(|model| Some(&model.id) != selected_id.as_ref())
-            .filter(|model| !favourite_ids.contains(&model.id))
-            .collect(),
+    let favourite_ids = preferences.read().favourites.clone();
+    let (saving, on_favourite) =
+        model_catalog::use_favourite_action(&workspace, preferences, favourite_revision, error);
+    let (selecting, on_select) = model_catalog::use_selection_action(
+        &workspace,
+        conversation,
+        preferences,
+        open,
+        disabled,
+        error,
     );
 
     rsx! {
@@ -1704,7 +1777,7 @@ fn AiModelPicker(
             button {
                 class: if open() { "flex h-8 min-w-0 max-w-58 items-center gap-2 rounded-lg border border-primary/30 bg-accent px-2.5 text-left shadow-sm max-[590px]:max-w-34 max-[520px]:size-10 max-[520px]:justify-center max-[520px]:p-0" } else { "flex h-8 min-w-0 max-w-58 items-center gap-2 rounded-lg border border-input bg-background/80 px-2.5 text-left shadow-xs hover:bg-accent max-[590px]:max-w-34 max-[520px]:size-10 max-[520px]:justify-center max-[520px]:p-0" },
                 r#type: "button",
-                disabled,
+                disabled: disabled || selecting(),
                 aria_label: "Choose AI model",
                 aria_expanded: open(),
                 onclick: move |_| {
@@ -1721,27 +1794,36 @@ fn AiModelPicker(
                 }
                 span { class: "max-[520px]:hidden", Icon { icon: AppIcon::ChevronDown, size: 13 } }
             }
-            // Keep the catalog mounted between openings; hidden content is not focusable.
+            // Keep provider disclosure state between openings without mounting hidden rows.
             div { hidden: !open(),
                 button { class: "fixed inset-0 z-70 cursor-default", r#type: "button", aria_label: "Close model picker", onclick: move |_| open.set(false) }
                 div { class: "ai-model-picker absolute top-[calc(100%+6px)] right-0 z-80 w-[min(430px,calc(100vw-1rem))] overflow-hidden rounded-xl border border-border bg-popover shadow-2xl",
-                    onkeydown: move |event| if event.key() == Key::Escape { open.set(false); },
+                    onkeydown: move |event| {
+                        if event.key() == Key::Escape {
+                            event.prevent_default();
+                            event.stop_propagation();
+                            if query.peek().is_empty() {
+                                open.set(false);
+                            } else {
+                                query.set(String::new());
+                            }
+                        }
+                    },
                     div { class: "ai-model-picker-mobile-header",
                         strong { "Choose model" }
                         button { r#type: "button", aria_label: "Done choosing model", onclick: move |_| open.set(false), "Done" }
                     }
                     p { class: "px-3 py-2 text-[10px] text-muted-foreground", role: "status",
-                        if refreshing() { "Updating availability… You can keep choosing a model." }
-                        else { "Last-known model catalog. Provider access is checked when used." }
+                        if selecting() { "Switching model…" }
+                        else if saving() { "Saving favourites…" }
+                        else if refreshing() { "Updating availability… You can keep choosing a model." }
+                        else { "Provider access is checked when you send a message." }
                     }
                     if let Some(problem) = refresh_error() {
                         div { class: "px-3 pb-2 text-[10px] text-destructive", role: "status",
                             "Could not refresh: {problem} "
                             button { r#type: "button", class: "underline", onclick: move |_| refresh.call(()), "Retry" }
                         }
-                    }
-                    if groups.is_empty() && favourites.is_empty() && selected.is_none() {
-                        p { class: "px-3 py-2 text-xs text-muted-foreground", "No matching models. Check your provider accounts in Settings." }
                     }
                     if let Some(model) = selected.clone() {
                         div { class: "flex items-start gap-3 border-b border-border px-3 py-3",
@@ -1754,26 +1836,10 @@ fn AiModelPicker(
                                 class: if favourite_ids.contains(&model.id) { "grid size-8 shrink-0 place-items-center rounded-md text-primary hover:bg-accent" } else { "grid size-8 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground" },
                                 r#type: "button",
                                 aria_label: if favourite_ids.contains(&model.id) { "Remove model from favourites" } else { "Add model to favourites" },
+                                disabled: saving(),
                                 onclick: {
-                                    let port = ports.models().cloned();
-                                    let workspace = workspace.clone();
                                     let model_id = model.id.clone();
-                                    let favourite = !favourite_ids.contains(&model.id);
-                                    move |_| {
-                                        preferences.with_mut(|current| {
-                                            current.favourites.retain(|id| id != &model_id);
-                                            if favourite { current.favourites.insert(0, model_id.clone()); }
-                                        });
-                                        let Some(port) = port.clone() else { return; };
-                                        let model_id = model_id.clone();
-                                        let workspace = workspace.clone();
-                                        spawn(async move {
-                                            match port.set_favourite(&workspace, &model_id, favourite).await {
-                                                Ok(updated) => preferences.set(updated),
-                                                Err(problem) => error.set(Some(problem.message)),
-                                            }
-                                        });
-                                    }
+                                    move |_| on_favourite.call(model_id.clone())
                                 },
                                 Icon { icon: if favourite_ids.contains(&model.id) { AppIcon::FavouriteFilled } else { AppIcon::Favourite }, size: 15 }
                             }
@@ -1804,7 +1870,7 @@ fn AiModelPicker(
                                                             Ok(()) => {
                                                                 conversation.write().thinking_level = level;
                                                                 match port.remember_effort(&workspace, &model_id, level).await {
-                                                                    Ok(updated) => preferences.set(updated),
+                                                                    Ok(updated) => preferences.write().efforts = updated.efforts,
                                                                     Err(problem) => error.set(Some(problem.message)),
                                                                 }
                                                             }
@@ -1822,26 +1888,9 @@ fn AiModelPicker(
                             div { class: "flex items-center gap-2 border-b border-border bg-secondary/10 px-3 py-2 text-[10px] text-muted-foreground", Icon { icon: AppIcon::BrainCog, size: 13 } "Reasoning effort is unavailable for this model." }
                         }
                     }
-                    div { class: "border-b border-border p-3",
-                        div { class: "ai-model-picker-search flex h-9 items-center gap-2 rounded-lg border border-input bg-background px-3 focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/35",
-                            Icon { icon: AppIcon::Search, size: 14 }
-                            input { class: "min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-muted-foreground", r#type: "search", name: "model-search", autocomplete: "off", value: query(), placeholder: "Search models…", aria_label: "Search models", oninput: move |event| query.set(event.value()), onkeydown: move |event| if event.key() == Key::Escape { open.set(false); } }
-                        }
-                    }
-                    div { class: "ai-model-picker-list max-h-[min(360px,55vh)] overflow-y-auto p-1.5",
-                        if favourites.is_empty() && groups.is_empty() { p { class: "px-3 py-8 text-center text-xs text-muted-foreground", "No matching models" } }
-                        if !favourites.is_empty() {
-                            p { class: "sticky top-0 z-1 flex h-8 items-center gap-2 bg-popover/95 px-2.5 text-[9px] font-semibold tracking-wide text-muted-foreground uppercase", Icon { icon: AppIcon::Favourite, size: 11 } "Favourites" }
-                            for model in favourites {
-                                AiModelRow { key: "{model.id}", model, favourite: true, workspace: workspace.clone(), conversation, preferences, open, error }
-                            }
-                        }
-                        for (provider, provider_models) in groups {
-                            p { key: "heading-{provider}", class: "sticky top-0 z-1 flex h-8 items-center gap-2 bg-popover/95 px-2.5 text-[9px] font-semibold tracking-wide text-muted-foreground uppercase", "{provider}" }
-                            for model in provider_models {
-                                AiModelRow { key: "{model.id}", model, favourite: false, workspace: workspace.clone(), conversation, preferences, open, error }
-                            }
-                        }
+                    ModelCatalog {
+                        models, selected_id, query, preferences, open, collapsed: collapsed_providers,
+                        selecting: disabled || selecting(), saving: saving(), on_select, on_favourite,
                     }
                 }
             }
@@ -1853,102 +1902,27 @@ fn AiModelPicker(
 fn AiModelRow(
     model: AiModel,
     favourite: bool,
-    workspace: WorkspaceRecord,
-    mut conversation: Signal<AiConversation>,
-    mut preferences: Signal<AiModelPreferences>,
-    mut open: Signal<bool>,
-    mut error: Signal<Option<String>>,
+    selecting: bool,
+    saving: bool,
+    on_select: EventHandler<AiModel>,
+    on_favourite: EventHandler<String>,
 ) -> Element {
-    let ports = use_context::<AiPorts>();
-    let select_model = model.clone();
-    let favourite_model = model.clone();
+    let favourite_id = model.id.clone();
+    let capabilities = format_ai_model_capabilities(&model);
+    let price = format_ai_model_price(&model);
+    let free = model.cost.is_free();
+    let label = model.label.clone();
     rsx! {
         div { class: "ai-model-row flex min-h-12 w-full items-center rounded-lg text-xs text-muted-foreground hover:bg-accent hover:text-foreground",
-            button { class: "grid min-h-12 min-w-0 flex-1 grid-cols-[minmax(0,1fr)_7rem] items-center gap-2 px-2.5 py-1.5 text-left", r#type: "button", onclick: {
-                let port = ports.models().cloned();
-                let workspace = workspace.clone();
-                move |_| {
-                    let Some(port) = port.clone() else { return; };
-                    let workspace = workspace.clone();
-                    let model = select_model.clone();
-                    let conversation_id = conversation.peek().id.clone();
-                    let remembered = preferences.peek().efforts.get(&model.id).copied()
-                        .filter(|level| model.thinking_levels.contains(level));
-                    spawn(async move {
-                        let result = port.select_model(&workspace, &conversation_id, &model.id).await;
-                        if conversation.peek().id != conversation_id { return; }
-                        match result {
-                            Ok(()) => {
-                                conversation.write().selected_model_id = Some(model.id.clone());
-                                if !model.thinking_levels.contains(&conversation.peek().thinking_level) {
-                                    conversation.write().thinking_level = model.thinking_levels.first().copied().unwrap_or(AiThinkingLevel::Off);
-                                }
-                                if let Some(level) = remembered {
-                                    let result = port.select_thinking_level(&workspace, &conversation_id, level).await;
-                                    if conversation.peek().id != conversation_id || conversation.peek().selected_model_id.as_ref() != Some(&model.id) { return; }
-                                    match result {
-                                        Ok(()) => conversation.write().thinking_level = level,
-                                        Err(problem) => error.set(Some(problem.message)),
-                                    }
-                                }
-                                open.set(false);
-                            }
-                            Err(problem) => error.set(Some(problem.message)),
-                        }
-                    });
-                }
-            },
-                span { class: "min-w-0", strong { class: "block truncate font-medium", "{model.label}" } small { class: "block truncate text-[9px] text-muted-foreground", {format_ai_model_capabilities(&model)} } }
-                strong { class: if model.cost.is_free() { "block text-right text-[9px] font-medium text-success" } else { "block text-right text-[9px] font-medium text-muted-foreground" }, title: "Input / output catalog price per million tokens", {format_ai_model_price(&model)} }
+            button {
+                class: "grid min-h-12 min-w-0 flex-1 grid-cols-[minmax(0,1fr)_7rem] items-center gap-2 px-2.5 py-1.5 text-left disabled:opacity-50",
+                r#type: "button", disabled: selecting, onclick: move |_| on_select.call(model.clone()),
+                span { class: "min-w-0", strong { class: "block truncate font-medium", "{label}" } small { class: "block truncate text-[9px] text-muted-foreground", "{capabilities}" } }
+                strong { class: if free { "block text-right text-[9px] font-medium text-success" } else { "block text-right text-[9px] font-medium text-muted-foreground" }, title: "Input / output catalog price per million tokens", "{price}" }
             }
-            button { class: if favourite { "mr-1 grid size-9 shrink-0 place-items-center rounded-md text-primary hover:bg-background/70" } else { "mr-1 grid size-9 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-background/70 hover:text-foreground" }, r#type: "button", aria_label: if favourite { "Remove {model.label} from favourites" } else { "Add {model.label} to favourites" }, onclick: {
-                let port = ports.models().cloned();
-                let workspace = workspace.clone();
-                move |_| {
-                    let Some(port) = port.clone() else { return; };
-                    let workspace = workspace.clone();
-                    let model_id = favourite_model.id.clone();
-                    preferences.with_mut(|current| {
-                        current.favourites.retain(|id| id != &model_id);
-                        if !favourite { current.favourites.insert(0, model_id.clone()); }
-                    });
-                    spawn(async move {
-                        match port.set_favourite(&workspace, &model_id, !favourite).await {
-                            Ok(updated) => preferences.set(updated),
-                            Err(problem) => error.set(Some(problem.message)),
-                        }
-                    });
-                }
-            }, Icon { icon: if favourite { AppIcon::FavouriteFilled } else { AppIcon::Favourite }, size: 14 } }
+            button { class: if favourite { "mr-1 grid size-9 shrink-0 place-items-center rounded-md text-primary hover:bg-background/70" } else { "mr-1 grid size-9 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-background/70 hover:text-foreground" }, r#type: "button", aria_label: if favourite { "Remove {label} from favourites" } else { "Add {label} to favourites" }, disabled: saving, onclick: move |_| on_favourite.call(favourite_id.clone()), Icon { icon: if favourite { AppIcon::FavouriteFilled } else { AppIcon::Favourite }, size: 14 } }
         }
     }
-}
-
-fn filter_ai_models(mut models: Vec<AiModel>, query: &str) -> Vec<AiModel> {
-    let query = query.trim().to_ascii_lowercase();
-    let free_query = query == "free";
-    models.retain(|model| {
-        let searchable =
-            format!("{} {} {}", model.provider, model.label, model.id).to_ascii_lowercase();
-        query.is_empty() || searchable.contains(&query) || (free_query && model.cost.is_free())
-    });
-    models.sort_by_key(|model| (model.provider.to_lowercase(), model.label.to_lowercase()));
-    models
-}
-
-fn group_ai_models(models: Vec<AiModel>) -> Vec<(String, Vec<AiModel>)> {
-    let mut groups = Vec::<(String, Vec<AiModel>)>::new();
-    for model in models {
-        if let Some((_, provider_models)) = groups
-            .last_mut()
-            .filter(|(provider, _)| provider == &model.provider)
-        {
-            provider_models.push(model);
-        } else {
-            groups.push((model.provider.clone(), vec![model]));
-        }
-    }
-    groups
 }
 
 fn format_ai_model_capabilities(model: &AiModel) -> String {
@@ -2111,7 +2085,8 @@ fn ConversationActivity(item: AiActivity) -> Element {
             let tone = match status {
                 AiMessageStatus::Failed => "text-destructive",
                 AiMessageStatus::Running | AiMessageStatus::Streaming => "text-primary",
-                AiMessageStatus::Complete | AiMessageStatus::Stopped => "text-success",
+                AiMessageStatus::Complete => "text-success",
+                AiMessageStatus::Stopped => "text-muted-foreground",
             };
             let rendered = (!matches!(name.as_str(), "bash" | "read" | "list" | "write" | "edit")
                 && matches!(status, AiMessageStatus::Complete | AiMessageStatus::Stopped))
@@ -2123,7 +2098,7 @@ fn ConversationActivity(item: AiActivity) -> Element {
                 details { class: "mb-2 rounded-lg border border-border bg-background/65 text-[11px]",
                     summary { class: "flex min-h-9 cursor-pointer list-none items-center gap-2 px-3 py-2 select-none",
                         span { class: "size-2 shrink-0 rounded-full bg-current {tone}" }
-                        strong { class: "font-mono text-[10px] font-semibold text-foreground", "{name}" }
+                        strong { class: "text-[10px] font-semibold text-foreground", title: name.clone(), {progress::tool_label(&name)} }
                         span { class: "min-w-0 flex-1 truncate text-muted-foreground", "{summary}" }
                         if let Some((added, removed)) = line_changes {
                             span { class: "shrink-0 font-mono text-[9px]",

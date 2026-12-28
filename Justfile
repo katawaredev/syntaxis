@@ -703,6 +703,22 @@ expand *args:
 # Composite workflows
 # -----------------------------------------------------------------------------
 
+# Low-resource checks: one package, no build, installs, fixes, or tests.
+qa-lite package="syntaxis-module-ai":
+    git diff --check HEAD -- .
+    nice -n 15 cargo fmt --package {{quote(package)}} -- --check
+
+# Optional type check. Requires cached dependencies and generated assets; not a hard memory cap.
+qa-lite-check package="syntaxis-module-ai" features="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
+    export RAYON_NUM_THREADS=1 CARGO_NET_OFFLINE=true
+    args=(--frozen --lib --package {{quote(package)}})
+    features={{quote(features)}}
+    if [[ -n "$features" ]]; then args+=(--features "$features"); fi
+    exec nice -n 15 cargo check "${args[@]}"
+
 # Fast, non-mutating local validation for one platform.
 check platform=default_platform: architecture format-check (dx-check platform) (lint platform) (test "" platform) test-web
 

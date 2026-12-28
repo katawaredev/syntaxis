@@ -406,6 +406,23 @@ fn only_agent_settled_marks_the_session_idle() {
     ));
 }
 #[test]
+fn interrupted_turn_leaves_pi_available_without_reporting_completion() {
+    let state = starting_state();
+    let (events, mut receiver) = mpsc::unbounded_channel();
+    let (commands, _commands) = mpsc::channel(2);
+    handle_pi_record(
+        &json!({"type":"agent_settled", "aborted":true}),
+        &state,
+        &events,
+        &commands,
+    );
+    assert_eq!(lock(&state).snapshot.status_message, syntaxis_agent::INTERRUPTED_TURN);
+    assert!(matches!(receiver.try_recv(), Ok(ServerMessage::Status {
+        status: AgentStatus::Ready, message, ..
+    }) if message == syntaxis_agent::INTERRUPTED_TURN));
+}
+
+#[test]
 fn queue_updates_preserve_steering_and_follow_up_counts() {
     let state = Arc::new(Mutex::new(RuntimeState {
         initial_responses: Vec::new(),

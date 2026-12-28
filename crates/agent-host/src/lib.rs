@@ -441,6 +441,7 @@ impl HostAgentWorkspace {
                         session.process = None;
                     }
                     let kind = if *status == AgentStatus::Ready
+                        && message != syntaxis_agent::INTERRUPTED_TURN
                         && matches!(
                             previous_status,
                             AgentStatus::Working | AgentStatus::Compacting

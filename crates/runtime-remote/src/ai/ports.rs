@@ -27,7 +27,7 @@ use syntaxis_module_ai::{
     AiMessageStatus, AiModel, AiModelCost, AiModelPort, AiModelPreferences, AiPorts, AiPrompt,
     AiPromptDelivery, AiPromptTemplate, AiProviderAccount, AiProviderAuthKind,
     AiProviderAuthMethod, AiProviderAuthPort, AiResourceScope, AiResourcesPort, AiRole, AiSkill,
-    AiSkillCatalogView, AiSkillSearchPage, AiSkillSearchResult, AiThinkingLevel, AiUsage,
+    AiSkillCatalogView, AiSkillSearchPage, AiSkillSearchResult, AiThinkingLevel, AiTurnState, AiUsage,
     AiWorktreePort,
 };
 use syntaxis_workspace::WorkspaceRecord;
@@ -975,27 +975,20 @@ impl AiEventStream for RemoteAiEventStream {
                     }
 
                     self.finished = true;
+                    let state = turn_state(status, &message);
+                    let ended = AiEvent::TurnEnded { state, message };
                     if let Some(mut assistant) = self.assistant.take() {
-                        assistant.status = match status {
-                            AgentStatus::Stopped => AiMessageStatus::Stopped,
-                            AgentStatus::Failed => AiMessageStatus::Failed,
-                            AgentStatus::Starting
-                            | AgentStatus::Ready
-                            | AgentStatus::Working
-                            | AgentStatus::Compacting => AiMessageStatus::Complete,
+                        assistant.status = if state == AiTurnState::Failed {
+                            AiMessageStatus::Failed
+                        } else if state == AiTurnState::Completed {
+                            AiMessageStatus::Complete
+                        } else {
+                            AiMessageStatus::Stopped
                         };
-                        self.pending = Some(AiEvent::StatusChanged {
-                            running: false,
-                            message,
-                            pending_messages,
-                        });
+                        self.pending = Some(ended);
                         return Ok(Some(AiEvent::AssistantCompleted(assistant)));
                     }
-                    return Ok(Some(AiEvent::StatusChanged {
-                        running: false,
-                        message,
-                        pending_messages,
-                    }));
+                    return Ok(Some(ended));
                 }
                 ServerMessage::QueueChanged {
                     steering,
@@ -1854,6 +1847,17 @@ fn session_usage(stats: &syntaxis_agent::SessionStats) -> AiUsage {
     }
 }
 
+fn turn_state(status: AgentStatus, message: &str) -> AiTurnState {
+    match status {
+        AgentStatus::Starting | AgentStatus::Working | AgentStatus::Compacting => AiTurnState::Working,
+        AgentStatus::Failed => AiTurnState::Failed,
+        AgentStatus::Ready if message == syntaxis_agent::INTERRUPTED_TURN => AiTurnState::Interrupted,
+        AgentStatus::Ready => AiTurnState::Completed,
+        AgentStatus::Stopped if message == "Saved" => AiTurnState::Idle,
+        AgentStatus::Stopped => AiTurnState::Interrupted,
+    }
+}
+
 fn conversation_from_snapshot(id: String, snapshot: AgentSnapshot) -> AiConversation {
     let usage = snapshot.session_stats.as_ref().map(session_usage);
     let thinking_level = thinking_from_agent(snapshot.thinking_level);
@@ -1896,6 +1900,7 @@ fn conversation_from_snapshot(id: String, snapshot: AgentSnapshot) -> AiConversa
         .map(extension_widget_from_agent)
         .collect();
     AiConversation {
+        turn_state: turn_state(snapshot.status, &status_message),
         id,
         title: snapshot.session_name.unwrap_or_else(|| "New chat".into()),
         messages: snapshot

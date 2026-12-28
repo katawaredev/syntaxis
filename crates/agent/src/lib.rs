@@ -1,6 +1,8 @@
 //! Shared, Pi-specific chat protocol used between the Syntaxis client and host.
 use serde::{Deserialize, Serialize};
 pub const PROTOCOL_VERSION: u16 = 8;
+/// An aborted turn leaves the Pi process ready for another prompt.
+pub const INTERRUPTED_TURN: &str = "Response interrupted";
 pub const MAX_PROMPT_BYTES: usize = 128 * 1024;
 pub const MAX_SESSION_NAME_CHARS: usize = 80;
 pub const MAX_PROMPT_IMAGES: usize = 5;

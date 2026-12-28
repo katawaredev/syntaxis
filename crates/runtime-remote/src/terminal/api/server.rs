@@ -120,40 +120,19 @@ fn handle_message(
         } => manager
             .create(workspace, name.as_deref(), size)
             .and_then(|session| {
-                let (_, attachment) = manager.attach(&workspace.id, &session.id)?;
-                abort_attachments(attachments);
-                let mut messages = vec![ServerMessage::Created {
-                    session: session.clone(),
-                }];
-                messages.extend(attachment.replay.iter().map(|(sequence, data)| {
-                    ServerMessage::Output {
-                        session_id: session.id.clone(),
-                        sequence: *sequence,
-                        data: data.clone(),
-                        replay: true,
-                    }
-                }));
-                install_attachment(attachment, event_tx, attachments, &session.id);
-                Ok(messages)
+                let session_id = session.id.clone();
+                let (_, attachment) = manager.attach(&workspace.id, &session_id)?;
+                Ok(install_attachment(
+                    attachment, event_tx, attachments, &session_id, ServerMessage::Created { session },
+                ))
             }),
         ClientMessage::Attach { session_id } => {
             manager
                 .attach(&workspace.id, &session_id)
                 .map(|(session, attachment)| {
-                    abort_attachments(attachments);
-                    let mut messages = vec![ServerMessage::Attached {
-                        session: session.clone(),
-                    }];
-                    messages.extend(attachment.replay.iter().map(|(sequence, data)| {
-                        ServerMessage::Output {
-                            session_id: session_id.clone(),
-                            sequence: *sequence,
-                            data: data.clone(),
-                            replay: true,
-                        }
-                    }));
-                    install_attachment(attachment, event_tx, attachments, &session_id);
-                    messages
+                    install_attachment(
+                        attachment, event_tx, attachments, &session_id, ServerMessage::Attached { session },
+                    )
                 })
         }
         ClientMessage::Detach { session_id } => {
@@ -194,7 +173,20 @@ fn install_attachment(
     event_tx: &mpsc::Sender<ServerMessage>,
     attachments: &mut HashMap<SessionId, JoinHandle<()>>,
     session_id: &SessionId,
-) {
+    initial: ServerMessage,
+) -> Vec<ServerMessage> {
+    abort_attachments(attachments);
+    // Transfer the snapshot instead of retaining a second copy for the lifetime
+    // of the forwarding task. SessionAttachment must still detach on drop.
+    let replay = std::mem::take(&mut attachment.replay);
+    let mut messages = Vec::with_capacity(replay.len() + 1);
+    messages.push(initial);
+    messages.extend(replay.into_iter().map(|(sequence, data)| ServerMessage::Output {
+        session_id: session_id.clone(),
+        sequence,
+        data,
+        replay: true,
+    }));
     let event_tx = event_tx.clone();
     let attached_id = session_id.clone();
     let task = tokio::spawn(async move {
@@ -242,6 +234,7 @@ fn install_attachment(
         }
     });
     attachments.insert(session_id.clone(), task);
+    messages
 }
 fn abort_attachments(attachments: &mut HashMap<SessionId, JoinHandle<()>>) {
     for attachment in attachments.drain().map(|(_, attachment)| attachment) {
