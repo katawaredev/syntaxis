@@ -6316,7 +6316,7 @@ dependencies = [
 
 [[package]]
 name = "syntaxis-server"
-version = "0.16.0"
+version = "0.16.1"
 dependencies = [
  "argon2",
  "base64 0.23.1",
