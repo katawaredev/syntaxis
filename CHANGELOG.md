@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.16.1](https://github.com/katawaredev/syntaxis/compare/v0.16.0...v0.16.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* ai module ([e10e1c0](https://github.com/katawaredev/syntaxis/commit/e10e1c080fc131d9166b739f9a2d414ccd363890))
+* code qa ([2f4515b](https://github.com/katawaredev/syntaxis/commit/2f4515b2265db5fb8a7845f6fe70635910355ccb))
+* performance ([b2dde40](https://github.com/katawaredev/syntaxis/commit/b2dde409da5815fcd266eac9a2cb3e7bbc329ea5))
+* qa ([2ff2764](https://github.com/katawaredev/syntaxis/commit/2ff2764fec18d4bdb84cfe0bc2f8846cb201701a))
+
 ## [0.16.0](https://github.com/katawaredev/syntaxis/compare/v0.15.0...v0.16.0) (2026-12-24)
 
 
