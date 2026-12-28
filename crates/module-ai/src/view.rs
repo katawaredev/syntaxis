@@ -615,11 +615,12 @@ pub fn AiView(
                 }
                 Err(problem) => {
                     if conversation.peek().id == conversation_id {
-                        conversation.write().turn_state = if problem.code == syntaxis_app_contracts::AppErrorCode::Offline {
-                            crate::AiTurnState::Disconnected
-                        } else {
-                            crate::AiTurnState::Failed
-                        };
+                        conversation.write().turn_state =
+                            if problem.code == syntaxis_app_contracts::AppErrorCode::Offline {
+                                crate::AiTurnState::Disconnected
+                            } else {
+                                crate::AiTurnState::Failed
+                            };
                         error.set(Some(problem.message));
                         pending.set(false);
                     }

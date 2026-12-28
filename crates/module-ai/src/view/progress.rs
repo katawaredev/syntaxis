@@ -19,7 +19,13 @@ fn working_label(chat: &AiConversation) -> &str {
         return "Waiting for your input";
     }
     if let Some(AiActivity::Tool { name, .. }) = chat.activity.iter().rev().find(|item| {
-        matches!(item, AiActivity::Tool { status: AiMessageStatus::Running | AiMessageStatus::Streaming, .. })
+        matches!(
+            item,
+            AiActivity::Tool {
+                status: AiMessageStatus::Running | AiMessageStatus::Streaming,
+                ..
+            }
+        )
     }) {
         return tool_label(name);
     }
@@ -27,7 +33,11 @@ fn working_label(chat: &AiConversation) -> &str {
         && last.role == AiRole::Assistant
         && last.status == AiMessageStatus::Streaming
     {
-        return if last.content.is_empty() { "Thinking" } else { "Writing response" };
+        return if last.content.is_empty() {
+            "Thinking"
+        } else {
+            "Writing response"
+        };
     }
     if chat.status_message.starts_with("Retrying") || chat.status_message.contains("compacting") {
         return &chat.status_message;
@@ -50,7 +60,8 @@ fn outcome(chat: &AiConversation) -> (&'static str, bool) {
                 return ("Response interrupted", true);
             }
             let answered = last.is_some_and(|message| {
-                message.role == AiRole::Assistant && !message.content.trim().is_empty()
+                message.role == AiRole::Assistant
+                    && !message.content.trim().is_empty()
                     && chat.item_order.last().is_none_or(|id| id == &message.id)
             });
             if answered {
@@ -73,7 +84,11 @@ pub(super) fn TurnProgress(
     on_reconnect: EventHandler<()>,
 ) -> Element {
     let chat = conversation.read();
-    let (label, resume) = if pending { (working_label(&chat), false) } else { outcome(&chat) };
+    let (label, resume) = if pending {
+        (working_label(&chat), false)
+    } else {
+        outcome(&chat)
+    };
     if label.is_empty() {
         return rsx! {};
     }
@@ -118,7 +133,9 @@ mod tests {
         let mut chat = AiConversation {
             turn_state: AiTurnState::Completed,
             messages: vec![crate::AiMessage {
-                id: "message".into(), role: AiRole::Assistant, content: "I'll check.".into(),
+                id: "message".into(),
+                role: AiRole::Assistant,
+                content: "I'll check.".into(),
                 ..Default::default()
             }],
             item_order: vec!["message".into(), "tool".into()],

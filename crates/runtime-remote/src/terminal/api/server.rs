@@ -123,7 +123,11 @@ fn handle_message(
                 let session_id = session.id.clone();
                 let (_, attachment) = manager.attach(&workspace.id, &session_id)?;
                 Ok(install_attachment(
-                    attachment, event_tx, attachments, &session_id, ServerMessage::Created { session },
+                    attachment,
+                    event_tx,
+                    attachments,
+                    &session_id,
+                    ServerMessage::Created { session },
                 ))
             }),
         ClientMessage::Attach { session_id } => {
@@ -131,7 +135,11 @@ fn handle_message(
                 .attach(&workspace.id, &session_id)
                 .map(|(session, attachment)| {
                     install_attachment(
-                        attachment, event_tx, attachments, &session_id, ServerMessage::Attached { session },
+                        attachment,
+                        event_tx,
+                        attachments,
+                        &session_id,
+                        ServerMessage::Attached { session },
                     )
                 })
         }
@@ -181,12 +189,16 @@ fn install_attachment(
     let replay = std::mem::take(&mut attachment.replay);
     let mut messages = Vec::with_capacity(replay.len() + 1);
     messages.push(initial);
-    messages.extend(replay.into_iter().map(|(sequence, data)| ServerMessage::Output {
-        session_id: session_id.clone(),
-        sequence,
-        data,
-        replay: true,
-    }));
+    messages.extend(
+        replay
+            .into_iter()
+            .map(|(sequence, data)| ServerMessage::Output {
+                session_id: session_id.clone(),
+                sequence,
+                data,
+                replay: true,
+            }),
+    );
     let event_tx = event_tx.clone();
     let attached_id = session_id.clone();
     let task = tokio::spawn(async move {

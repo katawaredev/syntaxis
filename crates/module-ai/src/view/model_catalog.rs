@@ -139,7 +139,7 @@ fn catalog<'a>(
         if Some(model.id.as_str()) == selected {
             continue;
         }
-        if !query.is_empty() && !(query == "free" && model.cost.is_free()) {
+        if !(query.is_empty() || query == "free" && model.cost.is_free()) {
             let searchable =
                 format!("{} {} {}", model.provider, model.label, model.id).to_ascii_lowercase();
             if !query
@@ -286,6 +286,7 @@ pub(super) fn ModelCatalog(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::AiModelCost;
 
     fn model(provider: &str, id: &str) -> AiModel {
         AiModel {
@@ -297,7 +298,7 @@ mod tests {
             supports_images: false,
             context_window: 0,
             max_tokens: 0,
-            cost: Default::default(),
+            cost: AiModelCost::default(),
         }
     }
 

@@ -269,7 +269,11 @@ export class GuestPi {
             this.sessions.delete(session.snapshot.id);
           if (session.busy) {
             this.publish(session, { type: "failed", message: error.message });
-            this.notification(session, "failed", "Pi stopped unexpectedly. Open the chat for details.");
+            this.notification(
+              session,
+              "failed",
+              "Pi stopped unexpectedly. Open the chat for details.",
+            );
           }
           this.end(session);
         },

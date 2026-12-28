@@ -290,7 +290,11 @@ pub fn apply_event_to_conversation(conversation: &mut AiConversation, event: &Ai
             message,
             pending_messages,
         } => {
-            conversation.turn_state = if *running { AiTurnState::Working } else { AiTurnState::Completed };
+            conversation.turn_state = if *running {
+                AiTurnState::Working
+            } else {
+                AiTurnState::Completed
+            };
             conversation.running = *running;
             conversation.status_message.clone_from(message);
             conversation.pending_messages = *pending_messages;

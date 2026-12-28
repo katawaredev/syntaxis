@@ -78,8 +78,8 @@ use documents::{
 };
 use editor_pane::{EditorPane, EditorPaneState};
 use editor_ui::{
-    EditorShortcutState, MobileTabs, copy_editor_reference,
-    handle_editor_shortcut, issue_command, render_tab, text_document_contents,
+    EditorShortcutState, MobileTabs, copy_editor_reference, handle_editor_shortcut, issue_command,
+    render_tab, text_document_contents,
 };
 use explorer::{Explorer, ExplorerView, expand_directory};
 use git_actions::{
@@ -351,9 +351,9 @@ fn WorkspaceFiles(
             return;
         };
         if active_path().as_deref() != Some(&path)
-            || !documents.read().iter().any(|document| {
-                matches!(document, OpenDocument::Text(buffer) if buffer.path == path)
-            })
+            || !documents.read().iter().any(
+                |document| matches!(document, OpenDocument::Text(buffer) if buffer.path == path),
+            )
         {
             return;
         }

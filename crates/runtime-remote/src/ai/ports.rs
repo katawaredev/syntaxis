@@ -27,8 +27,8 @@ use syntaxis_module_ai::{
     AiMessageStatus, AiModel, AiModelCost, AiModelPort, AiModelPreferences, AiPorts, AiPrompt,
     AiPromptDelivery, AiPromptTemplate, AiProviderAccount, AiProviderAuthKind,
     AiProviderAuthMethod, AiProviderAuthPort, AiResourceScope, AiResourcesPort, AiRole, AiSkill,
-    AiSkillCatalogView, AiSkillSearchPage, AiSkillSearchResult, AiThinkingLevel, AiTurnState, AiUsage,
-    AiWorktreePort,
+    AiSkillCatalogView, AiSkillSearchPage, AiSkillSearchResult, AiThinkingLevel, AiTurnState,
+    AiUsage, AiWorktreePort,
 };
 use syntaxis_workspace::WorkspaceRecord;
 
@@ -1849,9 +1849,13 @@ fn session_usage(stats: &syntaxis_agent::SessionStats) -> AiUsage {
 
 fn turn_state(status: AgentStatus, message: &str) -> AiTurnState {
     match status {
-        AgentStatus::Starting | AgentStatus::Working | AgentStatus::Compacting => AiTurnState::Working,
+        AgentStatus::Starting | AgentStatus::Working | AgentStatus::Compacting => {
+            AiTurnState::Working
+        }
         AgentStatus::Failed => AiTurnState::Failed,
-        AgentStatus::Ready if message == syntaxis_agent::INTERRUPTED_TURN => AiTurnState::Interrupted,
+        AgentStatus::Ready if message == syntaxis_agent::INTERRUPTED_TURN => {
+            AiTurnState::Interrupted
+        }
         AgentStatus::Ready => AiTurnState::Completed,
         AgentStatus::Stopped if message == "Saved" => AiTurnState::Idle,
         AgentStatus::Stopped => AiTurnState::Interrupted,

@@ -109,7 +109,10 @@ pub(super) fn restore_documents(
             }
         }
 
-        let remaining = session.tabs.iter().filter(|path| Some(*path) != active.as_ref());
+        let remaining = session
+            .tabs
+            .iter()
+            .filter(|path| Some(*path) != active.as_ref());
         let additional_documents = stream::iter(remaining)
             .map(|path| load_restored_document(&files, &workspace, &configs, path))
             .buffered(4)

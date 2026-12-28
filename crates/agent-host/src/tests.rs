@@ -416,7 +416,10 @@ fn interrupted_turn_leaves_pi_available_without_reporting_completion() {
         &events,
         &commands,
     );
-    assert_eq!(lock(&state).snapshot.status_message, syntaxis_agent::INTERRUPTED_TURN);
+    assert_eq!(
+        lock(&state).snapshot.status_message,
+        syntaxis_agent::INTERRUPTED_TURN
+    );
     assert!(matches!(receiver.try_recv(), Ok(ServerMessage::Status {
         status: AgentStatus::Ready, message, ..
     }) if message == syntaxis_agent::INTERRUPTED_TURN));

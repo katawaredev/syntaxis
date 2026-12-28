@@ -43,7 +43,10 @@ impl RendererOutputBatch {
     pub fn push(&mut self, chunk: RendererOutput, byte_limit: usize) {
         // Live subscriptions can overlap the replay snapshot during attach.
         if chunk.session_id != self.session_id
-            || self.chunks.back().is_some_and(|last| last.sequence >= chunk.sequence)
+            || self
+                .chunks
+                .back()
+                .is_some_and(|last| last.sequence >= chunk.sequence)
         {
             return;
         }
@@ -58,7 +61,9 @@ impl RendererOutputBatch {
     }
 
     fn after(&self, sequence: u64) -> impl Iterator<Item = &RendererOutput> {
-        let first = self.chunks.partition_point(|chunk| chunk.sequence <= sequence);
+        let first = self
+            .chunks
+            .partition_point(|chunk| chunk.sequence <= sequence);
         self.chunks.range(first..)
     }
 }
@@ -70,14 +75,28 @@ mod tests {
     #[test]
     fn overlapping_replay_does_not_evict_newer_output() {
         let mut batch = RendererOutputBatch::new(SessionId::new("active"));
-        for (session, sequence) in [("active", 7), ("active", 8), ("active", 7), ("active", 8), ("other", 9)] {
-            batch.push(RendererOutput {
-                session_id: SessionId::new(session), sequence, data: vec![0],
-            }, 2);
+        for (session, sequence) in [
+            ("active", 7),
+            ("active", 8),
+            ("active", 7),
+            ("active", 8),
+            ("other", 9),
+        ] {
+            batch.push(
+                RendererOutput {
+                    session_id: SessionId::new(session),
+                    sequence,
+                    data: vec![0],
+                },
+                2,
+            );
         }
         assert_eq!(batch.revision, 2);
         assert_eq!(batch.after(0).count(), 2);
-        assert_eq!(batch.after(7).map(|item| item.sequence).collect::<Vec<_>>(), [8]);
+        assert_eq!(
+            batch.after(7).map(|item| item.sequence).collect::<Vec<_>>(),
+            [8]
+        );
         assert_eq!(batch.after(8).count(), 0);
     }
 }
