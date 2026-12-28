@@ -184,12 +184,11 @@ pub async fn save_text_document(
         .iter_mut()
         .find(|doc| matches!(doc, OpenDocument::Text(buffer) if buffer.owns_save(id)))
     {
-        match &result {
-            Ok(version) => buffer.finish_save(contents, version.clone()),
-            Err(_) => {
-                buffer.cancel_save();
-                buffer.status = BufferStatus::Conflict;
-            }
+        if let Ok(version) = &result {
+            buffer.finish_save(contents, version.clone());
+        } else {
+            buffer.cancel_save();
+            buffer.status = BufferStatus::Conflict;
         }
     }
     result.map(|_| ()).map_err(files_error)
